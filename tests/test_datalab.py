@@ -254,6 +254,7 @@ def _lab(tmp_path):
         states: dict = {}
 
     lab = DataLab(store, rooms, {"time_zone": "Europe/London"}, NoHA())
+    lab.now = lambda: datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)  # where household() ends; the real date would add idle weeks
     lab.rebuild("lounge")
     return lab
 

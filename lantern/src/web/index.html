@@ -235,6 +235,25 @@
     .std-err { border: 1px solid var(--red); color: var(--red); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; font-size: .8rem; }
     .in-box { border-top: 1px solid var(--border); margin: 10px 0; padding-top: 10px; }
     [hidden] { display: none !important; }
+    .lift { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+    @media (max-width: 640px) {
+      .lift label { flex-wrap: wrap; border-right: 0; padding-right: 0; }
+      .lift label .t { flex: 1 0 100%; }
+    }
+    /* ---- Adding a room ---- */
+    .ar-area { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); }
+    .ar-area .btn, .ar-form .btn, .ui-ask .btn { min-height: 40px; padding: 8px 16px; }
+    .ar-form { border: 1px solid var(--teal); border-radius: 10px; padding: 14px; margin: 10px 0; scroll-margin-top: 12px; }
+    .ar-form h3 { margin: 14px 0 4px; font-size: .95rem; }
+    .ar-form #arName, .ar-form select { width: 100%; }
+    .ar-pick { display: flex; flex-direction: row; align-items: center; gap: 10px; min-height: 40px; color: var(--text); font-size: .9rem; cursor: pointer; }
+    .ar-pick input { width: 18px; height: 18px; flex-shrink: 0; }
+    .ar-pick span { min-width: 0; overflow-wrap: anywhere; }
+    .ar-pick small { display: block; color: var(--muted); font-size: .72rem; }
+    .ui-ask { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(420px, calc(100vw - 32px)); }
+    .ui-ask::backdrop { background: rgba(0,0,0,.6); }
+    .ui-ask p { margin: 0 0 12px; white-space: pre-line; }
+    .ui-ask input { width: 100%; margin-bottom: 12px; }
     /* ---- Charts ---- */
     .ch-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
     .ch-bar .btn { min-height: 36px; min-width: 36px; }
@@ -282,7 +301,7 @@
 
   <nav class="top-nav">
     <button id="nav-overview" class="active" onclick="showMainView('overview')">🏠 Home</button>
-    <label class="inline" style="margin-left:auto;color:var(--muted);">Room
+    <label class="inline" id="roomPickerBox" style="margin-left:auto;color:var(--muted);">Room
       <select id="roomPicker" onchange="selectRoom(this.value)"></select>
     </label>
     <button id="nav-charts" onclick="showMainView('charts')">📈 Charts</button>
@@ -313,13 +332,13 @@
 
       <div class="grid" id="overviewRooms"></div>
 
-      <div class="card" style="margin-top:14px;">
-        <div class="row"><h2>🗺️ House › Rooms (from Home Assistant areas)</h2><span class="pill info">Phase 0 · read-only</span></div>
+      <details class="card" style="margin-top:14px;">
+        <summary style="cursor:pointer;"><strong>What Home Assistant has in each area</strong></summary>
         <div class="muted" style="margin-bottom:8px;">What HA says is in each area (lights, presence, lux, media) against the rooms Lantern is set up for. Use <strong>Add as room</strong> on an area that isn't set up yet.</div>
         <div id="houseAreas" class="muted">Loading…</div>
-      </div>
+      </details>
 
-      <div class="card" style="margin-top:14px;">
+      <div class="card" id="contestedCard" style="margin-top:14px;">
         <h2>⚔️ Contested lights (24 h)</h2>
         <div class="muted" style="margin-bottom:8px;">Changes made by anything other than Flint. <strong>automation/integration</strong> = another controller (Magic Areas, Adaptive Lighting, an automation) is also driving the light: remove it from that controller. <strong>user</strong> = a person, which is fine.</div>
         <table id="contestedTable"><thead><tr><th>Light</th><th>By</th><th>Last</th><th></th></tr></thead><tbody></tbody></table>
@@ -328,6 +347,15 @@
 
 
     <!-- SETUP: the foundation. Rooms, zones, and which entities belong where. Associations only. -->
+    <!-- Shown instead of any room page until there is a room -->
+    <section id="view-noroom" class="view">
+      <div class="card">
+        <h2>Add a room first</h2>
+        <div class="muted" style="margin-bottom:12px;">This page is about one room: its lights, who's in it and how bright it is. Lantern doesn't have a room yet.</div>
+        <button class="btn primary" onclick="showMainView('overview')">Add a room</button>
+      </div>
+    </section>
+
     <section id="view-charts" class="view">
       <div class="ch-bar">
         <div class="seg" role="group" aria-label="Time range" id="chRange"></div>
@@ -575,6 +603,7 @@
       try { saved = localStorage.getItem("lantern.room"); } catch (e) {}
       ROOM = ROOMS.some(r => r.room === saved) ? saved : (ROOMS[0]?.room || null);
       document.getElementById("roomPicker").innerHTML = ROOMS.map(r => `<option value="${esc(r.room)}">${esc(r.friendly_name)}</option>`).join("");
+      document.getElementById("roomPickerBox").hidden = !ROOMS.length;
       applyRoomChrome();
     }
     function applyRoomChrome() {
@@ -599,8 +628,10 @@
       CURRENT_VIEW = name;
       document.querySelectorAll(".view").forEach(el => el.classList.remove("active"));
       document.querySelectorAll(".top-nav button").forEach(el => el.classList.remove("active"));
-      document.getElementById("view-" + name).classList.add("active");
+      const noRoom = !ROOM && !["overview", "sensors"].includes(name);
+      document.getElementById("view-" + (noRoom ? "noroom" : name)).classList.add("active");
       document.getElementById("nav-" + name).classList.add("active");
+      if (noRoom) return;
       if (name === "overview") loadOverview();
       if (name === "charts") loadCharts();
       if (name === "setup") loadSetup();
@@ -1012,7 +1043,7 @@
         h.areas.map(a => `<tr>
           <td><strong>${esc(a.name)}</strong></td>
           <td><span class="pill ${cls[a.status]}">${a.room ? esc(a.room) : a.status}</span>
-            ${a.status === "not set up" ? ` <button class="btn" onclick="startAddRoom('${esc(a.area_id)}'); window.scrollTo(0,0)">Add as room</button>` : ""}</td>
+            ${a.status === "not set up" ? ` <button class="btn" onclick="startAddRoom('${esc(a.area_id)}')">Add as room</button>` : ""}</td>
           <td>${a.counts.lights}</td><td>${a.counts.presence}</td><td>${a.counts.lux}</td><td>${a.counts.media}</td>
           <td style="font-size:.75rem;">${Object.entries(a.not_in_any_room).map(([k, v]) => `<div><span class="k">${k}:</span> ${v.map(e => `<code>${esc(e)}</code>`).join(" ")}</div>`).join("") || "—"}</td>
         </tr>`).join("")}</tbody></table></div>
@@ -1060,7 +1091,7 @@
       const send = async () => {
         const res = await fetch(`./api/house/seasonal`, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ values }) });
         const y = await res.json();
-        if (!res.ok) { alert(y.detail || "Could not change that"); return loadYear(); }
+        if (!res.ok) { uiAsk(y.detail || "Could not change that", { info: true }); return loadYear(); }
         DL.year = y; renderYear(y);
       };
       if (now) send(); else liftTimer = setTimeout(send, 250);
@@ -1175,8 +1206,8 @@
       const cur = st.links?.[role];
       let brightness = null, kelvin = null;
       if (mode === "pinned") {
-        const v = prompt(`Pin ${role} in state ${st.id} to what brightness %? (optionally "40 2700" for kelvin)`, cur?.brightness ?? Math.round(st.lights?.[role]?.median_when_on || 50));
-        if (v === null) return;
+        const v = await uiAsk(`Pin ${role} in state ${st.id} to what brightness %? (optionally "40 2700" for kelvin)`, { input: true, value: cur?.brightness ?? Math.round(st.lights?.[role]?.median_when_on || 50), ok: "Pin" });
+        if (!v) return;
         [brightness, kelvin] = v.trim().split(/\s+/).map(Number);
       }
       if (await swPost(`./api/luxie/${ROOM}/states/${st.id}/link`, { role, mode, brightness, kelvin: kelvin || null })) loadSwitch();
@@ -1199,7 +1230,7 @@
     }
     async function swName() {
       const st = SW.states[SW.sel];
-      const v = prompt(`Name state ${st.id} (${st.description})`, st.name || "");
+      const v = await uiAsk(`Name state ${st.id} (${st.description})`, { input: true, value: st.name || "", ok: "Save" });
       if (v === null) return;
       await swPost(`./api/datalab/${ROOM}/states/${st.id}/name`, { name: v });
       loadSwitch();
@@ -1535,17 +1566,12 @@
     async function loadOverview() {
       const data = await fetch("./api/overview").then(r => r.json());
       updateHeaderBadges(data.ha_connected, data.dry_run);
-      document.getElementById("houseSummary").textContent = data.ha_connected
-        ? `${data.rooms.length} room(s) · reading Home Assistant live`
-        : "Not connected to Home Assistant, so there's nothing real to show yet.";
+      document.getElementById("houseSummary").textContent = !data.ha_connected
+        ? "Not connected to Home Assistant, so there's nothing real to show yet."
+        : data.rooms.length ? `${data.rooms.length} room${data.rooms.length === 1 ? "" : "s"} · reading Home Assistant live` : "Connected. Next, add your first room below.";
+      document.getElementById("contestedCard").hidden = !data.rooms.length;
       document.getElementById("houseBadges").innerHTML = "";
-      document.getElementById("overviewRooms").innerHTML = `
-        <div class="card dashed" style="opacity:1;">
-          <h2>+ Add a room</h2>
-          <div class="muted" style="margin-bottom:8px;">Start from a Home Assistant area (its lights, presence, lux and TV are filled in for you) or from scratch.</div>
-          <div id="addRoomAreas"></div>
-          <div id="addRoomForm"></div>
-        </div>` + data.rooms.map(r => `
+      document.getElementById("overviewRooms").innerHTML = data.rooms.map(r => `
         <div class="card">
           <div class="row">
             <h2>${esc(r.friendly_name)}</h2>
@@ -1559,11 +1585,21 @@
           ${(r.warnings || []).map(w => `<div class="muted" style="color:var(--gold);margin-bottom:6px;">⚠ ${esc(w)}</div>`).join("")}
           <div class="in-box" data-intention="${esc(r.room)}"></div>
           <button class="btn primary" onclick="openRoom('${esc(r.room)}')">Set up</button>
-          <button class="btn danger" onclick="removeRoom('${esc(r.room)}', '${esc(r.friendly_name)}')">Remove</button>
-        </div>`).join("");
+          <button class="btn danger" data-room="${esc(r.room)}" data-name="${esc(r.friendly_name)}" onclick="removeRoom(this.dataset.room, this.dataset.name)">Remove</button>
+          ${SX.added === r.room ? `<div class="in-ask" style="margin-top:12px;"><strong>${esc(r.friendly_name)} is ready</strong>
+            <div class="muted" style="margin:4px 0 8px;">Fill in the charts from what Home Assistant already remembers, usually about 10 days.</div>
+            <button class="btn primary" onclick="importHistory(this)">Import history</button> <span class="muted" role="status"></span></div>` : ""}
+        </div>`).join("") + `
+        <div class="card dashed" style="opacity:1;">
+          <h2>${data.rooms.length ? "Add another room" : "Add your first room"}</h2>
+          <div class="muted" style="margin-bottom:8px;">Pick an area from Home Assistant. You choose which of its lights and sensors to use before anything is saved.</div>
+          <div id="addRoomForm"></div>
+          <div id="addRoomAreas" class="muted">Reading your areas…</div>
+        </div>`;
       loadIntentions();
       loadHouseAreas();
       renderAddRoomPicker();
+      if (!data.rooms.length) return;
       const cont = await fetch(`./api/rooms/${ROOM}/contested`).then(r => r.json());
       document.querySelector("#contestedTable tbody").innerHTML = cont.lights.map(l => `
         <tr><td><code>${esc(l.entity_id)}</code></td>
@@ -1626,6 +1662,9 @@
       document.getElementById("suMsg").innerHTML = res.ok ? "Saved." : `<span style="color:var(--red)">Not saved: ${esc(out.detail)}</span>`;
       inLoadSetup();
     }
+    async function inDelete(id) {
+      if (await uiAsk(`Delete ${inGet(id).name}? It goes for every room.`, { ok: "Delete", danger: true })) inSave(id, null, "DELETE");
+    }
     const inGet = (id) => IN.list.find(i => i.id === id);
     const inTrig = (t) => (t.kind === "media" ? "something is playing" : t.kind === "entity" ? `${t.entity} is ${t.state}`
       : `${t.days.length ? t.days.map(d => IN.days[d].slice(0, 3)).join(", ") : "every day"} ${t.start}–${t.end}`) + (t.room ? ` (${t.room})` : " (every room)");
@@ -1645,8 +1684,8 @@
       off[ROOM] = [...mine];
       inSave(id, { off });
     }
-    function inAdd() {
-      const name = (prompt("What do you call it? e.g. Reading") || "").trim();
+    async function inAdd() {
+      const name = await uiAsk("What do you call it?", { input: true, placeholder: "e.g. Reading", ok: "Add" }) || "";
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
       if (!id) return;
       if (inGet(id)) { document.getElementById("suMsg").textContent = `${name} already exists.`; return; }
@@ -1655,7 +1694,7 @@
     function inSetupHtml() {
       const lights = Object.keys(suRoom()?.bulbs || {});
       return IN.list.map(i => `<div class="su-scope"><div><strong>${esc(i.name)}</strong><br>
-          <button class="btn danger" style="margin-top:6px;" onclick="if (confirm('Delete ${esc(i.id)}? It goes for every room.')) inSave('${i.id}', null, 'DELETE')">Delete</button></div><div>
+          <button class="btn danger" style="margin-top:6px;" onclick="inDelete('${i.id}')">Delete</button></div><div>
         <div class="std-ctl">
           <label><span class="t">Light level</span><input type="range" min="0.05" max="1.5" step="0.05" value="${i.scale}" oninput="this.nextElementSibling.textContent=Math.round(this.value*100)+'%'" onchange="inSave('${i.id}', {scale: +this.value})"/><span class="v">${Math.round(i.scale * 100)}%</span></label>
           <label><span class="t">Warmer / cooler</span><input type="range" min="-2000" max="2000" step="100" value="${i.kelvin_offset}" oninput="this.nextElementSibling.textContent=this.value+'K'" onchange="inSave('${i.id}', {kelvin_offset: +this.value})"/><span class="v">${i.kelvin_offset}K</span></label>
@@ -1848,6 +1887,7 @@
       }
       const card = chCard(week ? "The week, day by day" : "Light through the day",
         none ? "Nothing recorded for this time, so this is only what's planned." : d.last && d.days.at(-1).date === d.today ? `Recorded up to ${d.last.slice(11)}. It updates every hour.` : "");
+      if (none) chAdd(card).innerHTML = `<button class="btn" onclick="importHistory(this)">Import the last 10 days from Home Assistant</button> <span class="muted" role="status"></span>`;
       chAdd(card, "ch-key").innerHTML = (none ? "" : chKeys.actual) + chKeys.plan + (s.changes ? chKeys.change : "") + (none ? "" : chKeys.here);
       d.days.forEach((day, i) => {
         if (week) {
@@ -2255,13 +2295,13 @@
       roomSet({ presence: (SX.struct.rooms[ROOM].presence.sensors || []).filter(x => x !== e) });
     }
     async function addZone() {
-      const name = (prompt("Name the new zone (a–z, 0–9, _), e.g. reading_chair") || "").trim().toLowerCase();
+      const name = slugId(await uiAsk("What do you call this part of the room?", { input: true, placeholder: "e.g. reading chair", ok: "Add zone" }) || "");
       if (!name) return;
       structureDone(await sReq(`./api/house/rooms/${ROOM}/zones`, { name }),
         `Zone <b>${esc(name)}</b> added. Give it a presence sensor (or leave it as a group that follows the room) and move lights into it.`);
     }
     async function removeZone(zone) {
-      if (!confirm(`Remove zone ${zone}? Its lights go back to following the room.`)) return;
+      if (!await uiAsk(`Remove zone ${zone}? Its lights go back to following the room.`, { ok: "Remove", danger: true })) return;
       structureDone(await sReq(`./api/house/rooms/${ROOM}/zones/${zone}`, null, "DELETE"), `Zone <b>${esc(zone)}</b> removed; its lights follow the room now.`);
     }
     function toggleSel(name, on) {
@@ -2270,90 +2310,145 @@
     }
     async function mergeSelected() {
       const groups = [...SX.sel];
-      const name = (prompt(`Merge ${groups.join(", ")} into one light group called:`, groups[0]) || "").trim();
+      const name = slugId(await uiAsk(`Merge ${groups.join(", ")} into one light group called:`, { input: true, value: groups[0], ok: "Merge" }) || "");
       if (!name) return;
       SX.sel.clear();
       structureDone(await sReq(`./api/house/rooms/${ROOM}/lights/merge`, { groups, name }), `Merged into <b>${esc(name)}</b>: they now move together.`);
     }
     async function splitGroup(name) {
-      if (!confirm(`Split ${name} back into one light group per bulb?`)) return;
+      if (!await uiAsk(`Split ${name} back into one light group per bulb?`, { ok: "Split" })) return;
       structureDone(await sReq(`./api/house/rooms/${ROOM}/lights/${name}/split`), `<b>${esc(name)}</b> split into single lights.`);
     }
 
     // ---------------------------------------------------------------- Home: add / remove rooms
     async function removeRoom(room, label) {
-      if (!confirm(`Remove ${label}?\n\nFlint stops controlling its lights (they stay exactly as they are). Its history and settings are kept, so adding it back later picks up where it left off.`)) return;
+      if (!await uiAsk(`Remove ${label}?\n\nLantern lets go of its lights, exactly as they are. History and settings are kept, so adding it back later picks up where it left off.`, { ok: "Remove", danger: true })) return;
       const out = await sReq(`./api/house/rooms/${room}`, null, "DELETE");
-      if (out.error) { alert(out.error); return; }
-      await initRooms(); loadOverview();
+      if (out.error) { uiAsk(`Couldn't remove it: ${out.error}`, { ok: "OK", info: true }); return; }
+      SX.ents = null;
+      await initRooms(); showMainView("overview");
     }
+
+    // Our own question box: browser pop-ups can be blocked inside other apps. Resolves to the text, true, or null.
+    function uiAsk(message, { input = false, value = "", placeholder = "", ok = "OK", danger = false, info = false } = {}) {
+      return new Promise(resolve => {
+        const d = document.createElement("dialog");
+        d.className = "ui-ask";
+        d.innerHTML = `<p></p>${input ? `<input maxlength="40" autocomplete="off" />` : ""}
+          <div class="row" style="justify-content:flex-end;">${info ? "" : `<button class="btn" data-cancel>Cancel</button>`}<button class="btn ${danger ? "danger" : "primary"}" data-ok></button></div>`;
+        d.querySelector("p").textContent = message;
+        d.querySelector("[data-ok]").textContent = ok;
+        const field = d.querySelector("input");
+        if (field) { field.value = value; field.placeholder = placeholder; field.setAttribute("aria-label", message); }
+        // Settle from the buttons themselves: some in-app browsers block form submission or never send "close".
+        const done = (yes) => { const v = !yes ? null : field ? field.value.trim() : true; d.close(); d.remove(); resolve(v); };
+        d.querySelector("[data-ok]").addEventListener("click", () => done(true));
+        d.querySelector("[data-cancel]")?.addEventListener("click", () => done(false));
+        field?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); done(true); } });
+        d.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
+        document.body.appendChild(d);
+        d.showModal();
+        field?.focus();
+      });
+    }
+    const slugId = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
 
     async function startAddRoom(areaId = "") {
       const host = document.getElementById("addRoomForm");
-      await loadEntities();
+      const fail = (m) => { host.innerHTML = `<div class="std-err">${esc(m)}</div>`; };
+      host.innerHTML = `<div class="ar-form muted" role="status">Looking up its lights and sensors…</div>`;
+      host.scrollIntoView({ block: "start" });
+      SX.ents = null;  // Home Assistant may have changed since the page was opened
       let p;
-      if (areaId) {
-        const res = await fetch(`./api/house/areas/${encodeURIComponent(areaId)}/propose`);
-        p = await res.json();
-        if (!res.ok) { host.innerHTML = `<div class="std-err">${esc(p.detail || "Couldn't read that area")}</div>`; return; }
-      } else {
-        const free = (SX.ents.lights || []).filter(x => !x.room);
-        p = { room: "", friendly_name: "", lights: {}, presence: [], zones: {}, lux_sensor: null, media_sensors: [],
-              candidates: { lights: free.map(x => x.entity_id), presence: (SX.ents.presence || []).map(x => x.entity_id),
-                            lux: (SX.ents.lux || []).map(x => x.entity_id), media: (SX.ents.media || []).map(x => x.entity_id) } };
-      }
-      const groupOf = {};
-      Object.entries(p.lights).forEach(([g, ents]) => ents.forEach(e => groupOf[e] = g));
-      const box = (name, val, label, checked) => `<label class="inline"><input type="checkbox" name="${name}" value="${esc(val)}" ${checked ? "checked" : ""}/> ${label}</label>`;
-      host.innerHTML = `<div class="breakdown" style="margin-top:8px;">
-        <div class="std-ctl">
-          <label><span class="t">Room id</span><input id="arId" value="${esc(p.room)}" placeholder="e.g. bedroom" /></label>
-          <label><span class="t">Name</span><input id="arName" value="${esc(p.friendly_name)}" placeholder="e.g. Bedroom" /></label>
-        </div>
-        <div style="margin-top:8px;"><strong>Lights</strong> <span class="muted">(each becomes its own light group; merge them later on the Flint tab)</span>
-          <div>${(p.candidates.lights || []).map(e => box("arLight", e, `${esc(entName(e))} <code>${esc(e)}</code>`, !!groupOf[e])).join("<br>") || `<span class="muted">none found</span>`}</div></div>
-        <div style="margin-top:8px;"><strong>Room presence</strong>
-          <div>${(p.candidates.presence || []).map(e => box("arPres", e, `${esc(entName(e))} <code>${esc(e)}</code>`, p.presence.includes(e))).join("<br>") || `<span class="muted">none found</span>`}</div></div>
-        ${Object.keys(p.zones).length ? `<div style="margin-top:8px;"><strong>Zones</strong> <span class="muted">(one per radar zone sensor; rename later)</span>
-          <div>${Object.entries(p.zones).map(([z, zr]) => box("arZone", z, `${esc(z)}: <code>${esc(zr.presence[0])}</code>`, true)).join("<br>")}</div></div>` : ""}
-        <div class="std-ctl" style="margin-top:8px;">
-          <label><span class="t">Lux (indoor)</span><select id="arLux"><option value="">— none —</option>${(p.candidates.lux || []).map(e => `<option value="${esc(e)}" ${e === p.lux_sensor ? "selected" : ""}>${esc(entName(e))}</option>`).join("")}</select></label>
-          <label><span class="t">TV / media</span><select id="arMedia"><option value="">— none —</option>${(p.candidates.media || []).map(e => `<option value="${esc(e)}" ${(p.media_sensors || []).includes(e) ? "selected" : ""}>${esc(entName(e))}</option>`).join("")}</select></label>
-        </div>
-        <div style="margin-top:10px;"><button class="btn primary" onclick="createRoom()">Create room</button> <button class="btn" onclick="document.getElementById('addRoomForm').innerHTML=''">Cancel</button></div>
-        <div id="arMsg" class="muted" style="margin-top:6px;"></div></div>`;
+      try {
+        await loadEntities();
+        if (areaId) {
+          const res = await fetch(`./api/house/areas/${encodeURIComponent(areaId)}/propose`);
+          p = await res.json();
+          if (!res.ok) return fail(p.detail || "Couldn't read that area.");
+        }
+      } catch (e) { return fail("Couldn't reach Home Assistant. Try again in a moment."); }
+      const taken = new Set((SX.ents.lights || []).filter(x => x.room).map(x => x.entity_id));
+      const ids = (k) => (SX.ents[k] || []).map(x => x.entity_id);
+      if (!p) p = { room: "", friendly_name: "", lights: {}, presence: [], lux_sensor: null, media_sensors: [],
+                    candidates: { lights: ids("lights"), presence: ids("presence"), lux: ids("lux"), media: ids("media") } };
+      const c = p.candidates, chosen = new Set(Object.values(p.lights).flat());
+      const tick = (name, e, on) => `<label class="ar-pick"><input type="checkbox" name="${name}" value="${esc(e)}" ${on ? "checked" : ""}/><span>${esc(entName(e))}<small>${esc(e)}</small></span></label>`;
+      const pick = (id, list, cur) => `<select id="${id}"><option value="">None</option>${list.map(e => `<option value="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(entName(e))}</option>`).join("")}</select>`;
+      const lights = (c.lights || []).filter(e => !taken.has(e));
+      host.innerHTML = `<div class="ar-form">
+        <label>Room name<input id="arName" maxlength="40" value="${esc(p.friendly_name)}" placeholder="e.g. Bedroom" /></label>
+        <h3>Lights to include</h3>
+        ${lights.map(e => tick("arLight", e, chosen.has(e))).join("") || `<div class="muted">No free lights here. They may already be in another room.</div>`}
+        <h3>How it knows someone's there</h3>
+        ${(c.presence || []).map(e => tick("arPres", e, p.presence.includes(e))).join("") || `<div class="muted">No presence or motion sensor found. You can add one later in Setup.</div>`}
+        <h3><label for="arLux" style="display:inline;font-size:inherit;color:inherit;">Light sensor (lux)</label></h3>
+        ${pick("arLux", c.lux || [], p.lux_sensor)}
+        ${(c.lux || []).length > 1 ? `<div class="muted" style="margin-top:4px;">Pick the one that sees the room's own light, away from a lamp or window.</div>` : ""}
+        <h3><label for="arMedia" style="display:inline;font-size:inherit;color:inherit;">TV or media player</label></h3>
+        ${pick("arMedia", c.media || [], (p.media_sensors || [])[0])}
+        <div id="arMsg" role="alert" style="color:var(--red);font-size:.85rem;min-height:1.4em;margin-top:8px;"></div>
+        <button class="btn primary" id="arSave" onclick="createRoom()">Add this room</button>
+        <button class="btn" onclick="document.getElementById('addRoomForm').innerHTML=''">Cancel</button></div>`;
       SX.proposal = p;
+      host.scrollIntoView({ block: "start" });
     }
 
     async function createRoom() {
-      const p = SX.proposal;
       const picked = (n) => [...document.querySelectorAll(`#addRoomForm input[name=${n}]:checked`)].map(x => x.value);
-      const lights = {};
+      const say = (m) => { document.getElementById("arMsg").textContent = m; };
+      const name = document.getElementById("arName").value.trim(), lights = {};
+      let id = SX.proposal.room || slugId(name);
+      if (!name || !id) return say("Give the room a name, using at least one letter or number.");
+      while (ROOMS.some(r => r.room === id)) id = `${id.slice(0, 38)}_2`;
       picked("arLight").forEach(e => {
-        let g = e.split(".")[1].toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "light";
-        while (lights[g]) g += "_2";
+        let g = slugId(e.split(".")[1]) || "light";
+        while (lights[g]) g = `${g.slice(0, 38)}_2`;
         lights[g] = [e];
       });
-      const zones = {};
-      picked("arZone").forEach(z => zones[z] = p.zones[z]);
-      const body = { room: document.getElementById("arId").value.trim(), friendly_name: document.getElementById("arName").value.trim(),
-                     lights, presence: picked("arPres"), lux_sensor: document.getElementById("arLux").value || null,
-                     media_sensors: [document.getElementById("arMedia").value].filter(Boolean), zones };
-      const out = await sReq("./api/house/rooms", body);
-      if (out.error) { document.getElementById("arMsg").textContent = out.error; return; }
-      document.getElementById("addRoomForm").innerHTML = "";
-      SX.ents = null;
-      await initRooms(); openRoom(body.room);
+      if (!Object.keys(lights).length) return say("Tick at least one light.");
+      const save = document.getElementById("arSave");
+      save.disabled = true; say("");
+      const out = await sReq("./api/house/rooms", { room: id, friendly_name: name, lights, presence: picked("arPres"),
+        lux_sensor: document.getElementById("arLux").value || null, media_sensors: [document.getElementById("arMedia").value].filter(Boolean) })
+        .catch(() => ({ error: "Lantern didn't answer. Try again." }));
+      if (out.error) { save.disabled = false; return say(out.error); }
+      SX.ents = null; SX.added = id;
+      await initRooms();
+      selectRoom(id);
+      window.scrollTo(0, 0);
+    }
+
+    async function importHistory(btn) {
+      const say = btn.parentNode.querySelector("[role=status]");
+      btn.disabled = true; say.textContent = "Importing… this can take a minute or two.";
+      try {
+        const out = await sReq("./api/datalab/import", { days: 10 });
+        if (out.error) throw new Error(out.error);
+        for (;;) {
+          await new Promise(r => setTimeout(r, 2000));
+          const st = (await fetch(`./api/datalab/${ROOM}`).then(r => r.json())).status || {};
+          if (st.state === "error") throw new Error(st.error);
+          if (st.state !== "importing") break;
+        }
+        SX.added = null;
+        say.innerHTML = `Done. <button class="btn" onclick="showMainView('charts')">See the charts</button>`;
+        if (CURRENT_VIEW === "charts") loadCharts();
+      } catch (e) { btn.disabled = false; say.textContent = `Import failed: ${e.message}`; }
     }
 
     async function renderAddRoomPicker() {
       const host = document.getElementById("addRoomAreas");
-      const h = await fetch("./api/house/areas").then(r => r.json());
-      if (!h.available) { host.innerHTML = `<span class="muted">${esc(h.reason)}.</span> <button class="btn" onclick="startAddRoom()">Start a blank room</button>`; return; }
-      const open = h.areas.filter(a => a.status !== "set up" && a.counts.lights);
-      host.innerHTML = `<select id="arArea"><option value="">Pick an HA area…</option>${open.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)} (${a.counts.lights} lights)</option>`).join("")}</select>
-        <button class="btn primary" onclick="startAddRoom(document.getElementById('arArea').value)">Use this area</button>
-        <button class="btn" onclick="startAddRoom()">Blank room</button>`;
+      const h = await fetch("./api/house/areas").then(r => r.json()).catch(() => ({ available: false, reason: "Couldn't read your areas" }));
+      const other = (label) => `<button class="btn" style="margin-top:10px;" onclick="startAddRoom()">${label}</button>`;
+      if (!h.available) { host.innerHTML = `${esc(h.reason)}. <button class="btn" onclick="renderAddRoomPicker()">Try again</button><br>${other("Pick lights and sensors myself")}`; return; }
+      const n = (k, one, many) => k ? `${k} ${k === 1 ? one : many}` : "";
+      const open = h.areas.filter(a => (a.not_in_any_room.lights || []).length);
+      host.innerHTML = open.map(a => `<div class="ar-area"><div><strong style="color:var(--text);">${esc(a.name)}</strong>
+          <div>${[n(a.not_in_any_room.lights.length, "light", "lights"), n(a.counts.presence, "presence sensor", "presence sensors"), n(a.counts.lux, "lux sensor", "lux sensors"), n(a.counts.media, "media player", "media players")].filter(Boolean).join(" · ")}</div></div>
+          <button class="btn primary" aria-label="Add ${esc(a.name)}" onclick="startAddRoom('${esc(a.area_id)}')">Add</button></div>`).join("")
+        + (open.length ? "" : `<div>${h.areas.length ? "Every area with lights is in a room already." : "Home Assistant has no lights assigned to areas yet."}</div>`)
+        + other("Not listed? Pick lights and sensors myself");
     }
 
 
@@ -2407,17 +2502,14 @@
         <div class="muted">A zone is a part of the room (sofa, desk). Without its own presence sensor it is just a named group that follows the room.</div>
         ${rows || `<div class="muted" style="margin-top:6px;">No zones yet.</div>`}`;
     }
-    function suZoneAdd() {
-      const name = (prompt("Zone name (a–z, 0–9, _), e.g. desk") || "").trim().toLowerCase();
+    async function suZoneAdd() {
+      const name = slugId(await uiAsk("What do you call this part of the room?", { input: true, placeholder: "e.g. desk", ok: "Add zone" }) || "");
       if (name) suDo(sReq(`./api/house/rooms/${ROOM}/zones`, { name }), `Zone ${name} added.`);
     }
-    function suZoneDel(z) {
-      if (confirm(`Delete zone ${z}? Its lights go back to the room in general.`)) suDo(sReq(`./api/house/rooms/${ROOM}/zones/${z}`, null, "DELETE"), `Zone ${z} deleted.`);
+    async function suZoneDel(z) {
+      if (await uiAsk(`Delete zone ${z}? Its lights go back to the room in general.`, { ok: "Delete", danger: true })) suDo(sReq(`./api/house/rooms/${ROOM}/zones/${z}`, null, "DELETE"), `Zone ${z} deleted.`);
     }
-    function suRemoveRoom() {
-      if (!confirm(`Remove ${suRoom()?.friendly_name || ROOM}?\n\nIts lights are released (left exactly as they are). History and settings are kept, so adding it back resumes.`)) return;
-      sReq(`./api/house/rooms/${ROOM}`, null, "DELETE").then(async () => { await initRooms(); showMainView("overview"); });
-    }
+    const suRemoveRoom = () => removeRoom(ROOM, suRoom()?.friendly_name || ROOM);
 
     // Echo: presence sensors per scope (+ clear delay, TV signal, zone mode)
     const suMedia = (list) => suDo(sReq(`./api/house/rooms/${ROOM}`, { media_sensors: list }, "PATCH"));
@@ -2484,10 +2576,10 @@
     }
     function suSel(g, on) { on ? SX.sel.add(g) : SX.sel.delete(g); renderSetup(); }
     function suLightAdd(e, zone) { if (e) suDo(sReq(`./api/house/rooms/${ROOM}/lights`, { entity: e, zone }), "Light added."); }
-    function suLightDel(g) { if (confirm(`Remove light group ${g} from this room? (the light itself is untouched)`)) suDo(sReq(`./api/house/rooms/${ROOM}/lights/${g}`, null, "DELETE"), "Removed."); }
-    function suMerge() {
+    async function suLightDel(g) { if (await uiAsk(`Remove ${g} from this room? The light itself is left alone.`, { ok: "Remove", danger: true })) suDo(sReq(`./api/house/rooms/${ROOM}/lights/${g}`, null, "DELETE"), "Removed."); }
+    async function suMerge() {
       const groups = [...SX.sel];
-      const name = (prompt(`Merge ${groups.join(", ")} into one group called:`, groups[0]) || "").trim();
+      const name = slugId(await uiAsk(`Merge ${groups.join(", ")} into one group called:`, { input: true, value: groups[0], ok: "Merge" }) || "");
       if (!name) return;
       SX.sel.clear();
       suDo(sReq(`./api/house/rooms/${ROOM}/lights/merge`, { groups, name }), `Merged into ${name}.`);

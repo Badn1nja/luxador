@@ -603,6 +603,10 @@ class DataLab:
 
         return lambda t: sun_elevation(loc[0], loc[1], t)
 
+    def now(self) -> datetime:
+        """The clock, in one place so tests can hold it still."""
+        return datetime.now(timezone.utc)
+
     def detail_days(self) -> int:
         return int(self.settings.get("detail_days", 90) or 90)
 
@@ -624,7 +628,7 @@ class DataLab:
         span = self.store.history_span()
         if not span["first"]:
             return {"slots": 0}
-        end = datetime.now(timezone.utc)
+        end = self.now()
         window_start = end - timedelta(days=self.detail_days())
         start = max(parse_ts(span["first"]), window_start)
         self.fold_aged_slots(room, floor_slot(start.astimezone(self.tz())).strftime("%Y-%m-%dT%H:%M"))
