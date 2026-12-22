@@ -3,7 +3,7 @@ friendly_name: Living Room (Lounge)
 
 # ROOM > PRESENCE > ZONE
 # Room sensors say "someone is in the room". Each zone has its own presence sensors (is someone here?)
-# and signals (what are they doing?). You don't define states: Luxie records every combination that
+# and signals (what are they doing?). You don't define states: Lantern records every combination that
 # actually happens and asks you to name the recurring ones once (Presence tab > Learned patterns).
 presence:
   sensors:
@@ -17,8 +17,6 @@ presence:
       mode: own                         # own = they follow the desk's presence, not the room's
       idle_pct: 0                       # level while you're in the room but not at the desk
       signals: {}
-        # Add your laptop once OPNsense is connected (host = MAC, IP or hostname from Network devices list):
-        # laptop: { source: opnsense, host: "aa:bb:cc:dd:ee:ff", active_kbps: 40 }
     sofa:
       presence: [binary_sensor.living_room_ld2450_radar_1_zone_2]
       lights: [loungetv]
@@ -29,7 +27,7 @@ presence:
 lux_sensor: sensor.living_room_lux_lounge_illuminance
 media_sensor: media_player.living_room_tv_2
 
-# Known/initial empirical lux contribution at 100% brightness (Luxie refines this over time)
+# Known/initial empirical lux contribution at 100% brightness (Lantern can learn this)
 bulb_lux_gain:
   overhead: 85.0
   shoelight: 14.0
@@ -40,7 +38,7 @@ bulb_lux_gain:
 punch_half_life_minutes: 45
 
 # Standard v1 (docs/STANDARD.md): the general curve drives these lights; settings here are per light.
-# Anything not listed uses the defaults. You can also change all of this live in the Luxie tab.
+# Anything not listed uses the defaults. You can also change all of this live on the Tune page.
 standard:
   engine: standard            # standard = general curve x presence; rules = the legacy rules below
   lights:

@@ -43,13 +43,24 @@
     .pill.info { border-color: var(--teal); color: var(--teal); }
 
     .top-nav button.parked { display: none; }
-    .top-nav.labs button.parked { display: inline-block; }
+    .top-nav.more button.parked { display: inline-block; }
+    #roomPickerBox { margin-left: auto; color: var(--muted); }
+    @media (max-width: 640px) {
+      header { padding: 12px 14px; } main { padding: 14px 12px; }
+      .top-nav { padding: 8px 10px; gap: 4px; } .top-nav button { padding: 9px 10px; }
+      #roomPickerBox { margin: 4px 0 0; flex: 1 0 100%; } #roomPicker { flex: 1; }
+    }
+    select { max-width: 100%; text-overflow: ellipsis; }
     .su-tabs { display: flex; gap: 6px; margin: 10px 0; flex-wrap: wrap; }
     .su-tabs button { background: var(--panel); border: 1px solid var(--border); color: var(--muted); border-radius: 8px; padding: 6px 14px; cursor: pointer; }
     .su-tabs button.active { color: var(--text); border-color: var(--teal); }
     .su-scope { border-top: 1px solid var(--border); padding: 10px 0; display: grid; grid-template-columns: minmax(140px, 200px) 1fr; gap: 10px; }
     @media (max-width: 640px) { .su-scope { grid-template-columns: 1fr; } }
     .su-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .su-scope > div { min-width: 0; }
+    .se-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 6px 0; font-size: .85rem; }
+    .se-row small { display: block; color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; }
+    .se-row .btn { min-width: 36px; min-height: 36px; }
     .su-grp { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin: 0 0 6px; }
     .top-nav {
       display: flex; gap: 8px; padding: 10px 22px; border-bottom: 1px solid var(--border);
@@ -128,7 +139,7 @@
     }
     .kpi { font-size: 1.55rem; font-weight: 700; }
     .muted { color: var(--muted); font-size: 0.82rem; }
-    /* ---- Data Lab (validated dark categorical steps on --panel #151b24) ---- */
+    /* ---- Data (validated dark categorical steps on --panel #151b24) ---- */
     :root {
       --i-sleep: #3987e5; --i-evening: #d95926; --i-day: #199e70; --i-wake: #c98500; --i-nightlight: #d55181;
       --i-away: #4a5263;
@@ -156,24 +167,13 @@
     .postbar { display: grid; grid-template-columns: 80px 1fr 42px; gap: 8px; align-items: center; font-size: 0.8rem; margin: 3px 0; }
     .postbar .track { height: 8px; background: #0a0d12; border-radius: 4px; overflow: hidden; }
     .postbar .fill { height: 100%; border-radius: 4px; }
-    /* ---- Luxie switchboard (TUI) ---- */
+    /* ---- Learned patterns ---- */
     .tui { --t-bg: #0a0d12; --t-line: #2b3547; --t-fg: #d6e2ee; --t-dim: #7d8a99; --t-hi: #ffb36b; --t-sel: rgba(255, 123, 84, 0.16);
       background: var(--t-bg); border: 1px solid var(--t-line); border-radius: 12px; color: var(--t-fg);
       font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 0.82rem; outline: none; }
     .tui:focus-visible { box-shadow: 0 0 0 2px rgba(255, 123, 84, .5); }
     .tui b { color: var(--t-hi); font-weight: 700; }
     .tui-dim { color: var(--t-dim); font-weight: 400; }
-    .tui-head { display: flex; gap: 14px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--t-line); }
-    .tui-title { font-weight: 800; letter-spacing: .12em; color: var(--t-hi); margin-bottom: 6px; }
-    .tui-bubble { position: relative; background: #151b24; border: 1px solid var(--t-line); border-radius: 10px; padding: 8px 12px; max-width: 760px; }
-    .tui-bubble::before { content: ""; position: absolute; left: -7px; top: 14px; width: 12px; height: 12px; background: #151b24;
-      border-left: 1px solid var(--t-line); border-bottom: 1px solid var(--t-line); transform: rotate(45deg); }
-    .luxie-cat svg { display: block; filter: drop-shadow(0 4px 10px rgba(192, 132, 252, .25)); }
-    .lx-eyes { transform-origin: 60px 62px; animation: lxBlink 5.5s infinite; }
-    @keyframes lxBlink { 0%, 93%, 100% { transform: scaleY(1); } 95%, 97% { transform: scaleY(.08); } }
-    .lx-bulb { animation: lxGlow 3s ease-in-out infinite; }
-    @keyframes lxGlow { 50% { filter: drop-shadow(0 0 6px #ffe27a); } }
-    @media (prefers-reduced-motion: reduce) { .lx-eyes, .lx-bulb { animation: none; } }
     .tui-body { display: grid; grid-template-columns: minmax(260px, 38%) 1fr; min-height: 420px; }
     @media (max-width: 760px) { .tui-body { grid-template-columns: 1fr; } }
     .tui-pane { padding: 10px 12px; min-width: 0; }
@@ -207,7 +207,7 @@
     .lift .v { min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
     .lockbtn { background: transparent; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; padding: 1px 6px; color: var(--muted); }
     .lockbtn.on { color: var(--gold); border-color: var(--gold); }
-    /* ---- Standard (Luxie page) ---- */
+    /* ---- Tune ---- */
     .std-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
     @media (max-width: 900px) { .std-grid { grid-template-columns: 1fr; } }
     .std-ctl { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 6px 16px; margin-top: 8px; }
@@ -282,8 +282,8 @@
       .std-gridtbl, .std-gridtbl tbody, .std-gridtbl tr, .std-gridtbl th, .std-gridtbl td { display: block; width: 100%; }
       .std-gridtbl tr { border-top: 1px solid var(--border); padding: 6px 0; }
       .std-gridtbl td::before { content: attr(data-level); display: block; color: var(--muted); font-size: .72rem; margin: 4px 0 2px; }
-      #view-echo .card { overflow-x: auto; }
-      #view-echo table { min-width: 0; }
+      #view-data .card { overflow-x: auto; }
+      #view-data table { min-width: 0; }
     }
   </style>
 </head>
@@ -293,7 +293,7 @@
       <div style="font-size:1.7rem">🏮</div>
       <div>
         <h1>Lantern</h1>
-        <small>Echo remembers · Luxie learns · Flint lights</small>
+        <small>Lights that follow you and the daylight</small>
       </div>
     </div>
     <div class="badges" id="headerBadges"></div>
@@ -301,17 +301,16 @@
 
   <nav class="top-nav">
     <button id="nav-overview" class="active" onclick="showMainView('overview')">🏠 Home</button>
-    <label class="inline" id="roomPickerBox" style="margin-left:auto;color:var(--muted);">Room
-      <select id="roomPicker" onchange="selectRoom(this.value)"></select>
-    </label>
     <button id="nav-charts" onclick="showMainView('charts')">📈 Charts</button>
     <button id="nav-setup" onclick="showMainView('setup')">🧩 Setup</button>
-    <button id="nav-sensors" onclick="showMainView('sensors')">📡 Sensors</button>
-    <button id="nav-flint" class="parked" onclick="showMainView('flint')">🔥 Flint</button>
-    <button id="nav-echo" class="parked" onclick="showMainView('echo')">📊 Echo</button>
-    <button id="nav-luxie" class="parked" onclick="showMainView('luxie')">🐱 Luxie</button>
-    <button id="nav-logs" onclick="showMainView('logs')">📜 Logs</button>
-    <button id="nav-labs" onclick="toggleLabs()" title="Parked: curve, day chart, grid, learned patterns">🧪 Labs</button>
+    <button id="nav-tune" onclick="showMainView('tune')">🎚️ Tune</button>
+    <button id="nav-more" aria-expanded="false" onclick="toggleMore()">⋯ More</button>
+    <button id="nav-data" class="parked" onclick="showMainView('data')">📊 Data</button>
+    <button id="nav-patterns" class="parked" onclick="showMainView('patterns')">🔎 Patterns</button>
+    <button id="nav-logs" class="parked" onclick="showMainView('logs')">📜 Log</button>
+    <label class="inline" id="roomPickerBox">Room
+      <select id="roomPicker" onchange="selectRoom(this.value)"></select>
+    </label>
   </nav>
 
   <main>
@@ -339,8 +338,8 @@
       </details>
 
       <div class="card" id="contestedCard" style="margin-top:14px;">
-        <h2>⚔️ Contested lights (24 h)</h2>
-        <div class="muted" style="margin-bottom:8px;">Changes made by anything other than Flint. <strong>automation/integration</strong> = another controller (Magic Areas, Adaptive Lighting, an automation) is also driving the light: remove it from that controller. <strong>user</strong> = a person, which is fine.</div>
+        <h2>Changed by something else (24 h)</h2>
+        <div class="muted" style="margin-bottom:8px;">Who else changed your lights. A <strong>user</strong> is a person, which is fine. <strong>Fighting</strong> means something else, such as Adaptive Lighting or an automation, keeps setting the same light: take the light out of one of them.</div>
         <table id="contestedTable"><thead><tr><th>Light</th><th>By</th><th>Last</th><th></th></tr></thead><tbody></tbody></table>
       </div>
     </section>
@@ -373,27 +372,14 @@
       <div class="card">
         <div class="row"><h2 id="suTitle">Setup</h2>
           <span><button class="btn danger" onclick="suRemoveRoom()">Remove room</button></span></div>
-        <div class="muted">Home › Room › Zone. Say which entities belong to the room in general, and which to each zone. Nothing here changes a light: it is only the map the rest builds on.</div>
+        <div class="muted">Which sensors and lights belong to this room. How bright the lights go is in <a href="#" onclick="showMainView('tune');return false;" style="color:var(--teal)">Tune</a>.</div>
         <div class="su-tabs" id="suTabs"></div>
         <div id="suMsg" class="muted" style="min-height:1.3em;"></div>
         <div id="suBody"></div>
       </div>
     </section>
 
-    <!-- SENSORS: every sensor, device and light, where it is attached, and clean-up profiles for lux sensors -->
-    <section id="view-sensors" class="view">
-      <div class="card">
-        <div class="row"><h2>Sensors &amp; devices</h2><span class="muted" id="snSummary"></span></div>
-        <div class="muted" style="margin:4px 0 10px;">Everything Home Assistant has that Lantern can use, and where it is attached: the home (not tied to a room), a room, or a zone. Lux sensors get a <strong>profile</strong>: a preset plus a little maths that turns the raw reading into a clean, relative brightness (0&ndash;100%). Cleaning happens inside Lantern; nothing is written to Home Assistant.</div>
-        <div id="snMsg" class="muted" style="min-height:1.3em;"></div>
-        <div class="su-tabs" id="snTabs"></div>
-        <div id="snBody"></div>
-      </div>
-    </section>
-
-    <!-- LUXIE LOGS & DATA -->
-    <!-- DATA LAB (Phase 1 · Data): how the system sees the house -->
-    <section id="view-echo" class="view">
+    <section id="view-data" class="view">
       <div class="dl-filters">
         <div class="seg" role="group" aria-label="Time range">
           <button data-range="today" class="active" onclick="setDlRange('today')">Today</button>
@@ -410,10 +396,6 @@
 
       <div class="grid" style="margin-bottom:14px;">
         <div class="card">
-          <div class="row"><h2>Right now</h2><span id="recordingPill" class="pill"></span></div>
-          <div id="presenceTree" class="muted"></div>
-        </div>
-        <div class="card">
           <h2>Coverage</h2>
           <div id="dlCoverage" class="muted"></div>
         </div>
@@ -427,6 +409,7 @@
         </div>
         <div class="muted" style="margin-bottom:6px;">Shaded = sun below the horizon. Hover for exact values.</div>
         <div id="dlPanels" class="dl-panels"></div>
+        <details style="margin-top:8px;"><summary class="muted">Table view</summary><div id="dlTable" style="max-height:320px;overflow:auto;"></div></details>
       </div>
 
       <div class="grid" style="margin-bottom:14px;">
@@ -442,6 +425,57 @@
         </div>
       </div>
 
+      <div class="grid" style="margin-bottom:14px;">
+        <div class="card">
+          <h2>💾 Storage</h2>
+          <div id="storageStats" class="muted"></div>
+        </div>
+      </div>
+      <div id="dlTip" class="dl-tip" role="tooltip"></div>
+    </section>
+
+    <section id="view-tune" class="view">
+      <div id="tuneMsg" class="card muted" role="status" style="margin-bottom:14px;"></div>
+      <div class="std-grid">
+        <div class="card">
+          <div class="row"><h2>How much light for how dark</h2><span class="muted">Every room uses this, unless you give it its own points in Setup › Sensors</span></div>
+          <div id="stdCurveChart"></div>
+          <div id="stdCurveControls"></div>
+          <div id="stdSuggest" class="muted" style="margin-top:6px;"></div>
+        </div>
+        <div class="card">
+          <div class="row"><h2>Why, right now</h2><span class="muted" id="stdNowMeta"></span></div>
+          <div id="stdTrace"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div class="row"><h2>Lamps and daylight</h2><span><button class="btn primary" onclick="luxApply()">Apply learned</button></span></div>
+        <div class="muted" style="margin-bottom:8px;">Your light sensor sees daylight <em>and</em> your lamps. From past nights Lantern learns what each lamp adds, so it can take its own light off. From past days it learns how much daylight this room gets, for when the sensor drops out. Nothing changes until you press <strong>Apply learned</strong>.</div>
+        <div id="luxNow" class="breakdown" style="margin-bottom:10px;"></div>
+        <div class="std-grid" style="margin-bottom:0;">
+          <div><div id="luxLamps"></div></div>
+          <div><div class="muted"><strong>Daylight in this room vs sun height</strong> · dots: your history (lamps subtracted) · line: typical day, band: cloudy → bright</div><div id="luxChart"></div></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div class="row"><h2>Each light</h2>
+          <span><button class="btn" onclick="stdExport()">Export settings</button>
+          <label class="btn" style="display:inline-flex;cursor:pointer;">Import<input type="file" accept="application/json" style="display:none" onchange="stdImport(this.files[0])" /></label></span></div>
+        <div class="muted" style="margin-bottom:8px;">How each light follows the curve. Which lights belong where is in <a href="#" onclick="SU.tab='lights';showMainView('setup');return false;" style="color:var(--teal)">Setup</a>. 🔒 protects a value from edits, resets and anything learned.</div>
+        <div id="stdErrors"></div>
+        <div id="stdZones" class="std-zones"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px;">
+        <div class="row"><h2>Your day</h2><span class="muted">sun, room brightness, night cap and what Lantern would set</span></div>
+        <div class="legend" id="dayLegend" style="margin:6px 0;"></div>
+        <div id="dayReadout" class="muted" style="min-height:1.3em;font-size:.82rem;"></div>
+        <div id="dayChart" style="width:100%;"></div>
+        <div class="muted" id="dayNote" style="margin-top:4px;font-size:.78rem;"></div>
+      </div>
+
       <div class="card" style="margin-bottom:14px;">
         <div class="row"><h2>The year: sun for every hour, and the seasonal offset</h2><span id="dlYearPill" class="pill"></span></div>
         <div class="muted" style="margin-bottom:8px;">Computed from your home's latitude, so it works from day one and in either hemisphere. Brighter = higher sun; dark = below the horizon; the line marks today.</div>
@@ -455,73 +489,23 @@
         <div id="dlYearLearned" class="muted" style="margin-top:6px;"></div>
       </div>
 
-
-      <div class="grid" style="margin-bottom:14px;">
-        <div class="card" hidden>
-          <div class="row"><h2>Network devices</h2><span id="netPill" class="pill"></span></div>
-          <div class="muted" style="margin-bottom:8px;">Device traffic lined up against zone presence. <strong>zone</strong> = busy when that zone is occupied; <strong>room</strong> = follows a person around; <strong>background</strong> = busy whether anyone's home or not, so it's ignored.</div>
-          <div id="devSummary" class="muted" style="margin-bottom:6px;"></div>
-          <table id="netTable"><thead><tr><th>Device</th><th>Kind</th><th>Evidence</th><th></th></tr></thead><tbody></tbody></table>
-        </div>
-        <div class="card">
-          <h2>💾 Storage</h2>
-          <div id="storageStats" class="muted"></div>
-        </div>
-      </div>
-      <div id="dlTip" class="dl-tip" role="tooltip"></div>
-    </section>
-
-    <!-- LUXIE: the switchboard (states x bulbs), terminal-style -->
-    <section id="view-flint" class="view">
-      <div id="flintMsg" class="card muted" style="margin-bottom:14px;"></div>
-      <div class="std-grid">
-        <div class="card">
-          <div class="row"><h2>General curve</h2><span class="muted">House · how much light a level of darkness needs</span></div>
-          <div id="stdCurveChart"></div>
-          <div id="stdCurveControls"></div>
-          <div id="stdSuggest" class="muted" style="margin-top:6px;"></div>
-        </div>
-        <div class="card">
-          <div class="row"><h2>Why, right now</h2><span class="muted" id="stdNowMeta"></span></div>
-          <div id="stdTrace"></div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom:14px;">
-        <div class="row"><h2>Lux: what Flint sees</h2><span><button class="btn primary" onclick="luxApply()">Apply learned</button></span></div>
-        <div class="muted" style="margin-bottom:8px;">The room's sensor is <strong>indoor</strong>: it measures daylight <em>plus</em> your lamps. From night-time history Flint learns what each lamp adds (so it can subtract its own light), and from daytime history how much daylight this room gets for a given sun height (used when the sensor drops out). Learned values only take effect when you press <strong>Apply learned</strong>; each one then shows (and can be locked) in the light's settings.</div>
-        <div id="luxNow" class="breakdown" style="margin-bottom:10px;"></div>
-        <div class="std-grid" style="margin-bottom:0;">
-          <div><div id="luxLamps"></div></div>
-          <div><div class="muted"><strong>Daylight in this room vs sun height</strong> · dots: your history (lamps subtracted) · line: typical day, band: cloudy → bright</div><div id="luxChart"></div></div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom:14px;">
-        <div class="row"><h2>Room › Zones › Lights</h2>
-          <span><button class="btn" onclick="stdExport()">Export model</button>
-          <label class="btn" style="display:inline-flex;cursor:pointer;">Import<input type="file" accept="application/json" style="display:none" onchange="stdImport(this.files[0])" /></label></span></div>
-        <div class="muted" style="margin-bottom:8px;">Tick lights to merge them into one group. Every light is owned by one zone. <strong>join</strong> zones follow the room's presence; <strong>own</strong> zones follow their own and sit at their idle level when you're elsewhere in the room. Settings follow <a href="https://github.com/Badn1nja/luxador/blob/main/docs/STANDARD.md" target="_blank" rel="noopener" style="color:var(--teal)">the Standard</a>; 🔒 protects a value from edits, resets and auto-tuning.</div>
-        <div id="stdErrors"></div>
-        <div id="stdZones" class="std-zones"></div>
-      </div>
-
-      <div class="card" style="margin-bottom:14px;">
-        <div class="row"><h2>Your day</h2><span class="muted">sun, room brightness, sleep gate and what Flint sets: one 24 h picture</span></div>
-        <div class="legend" id="dayLegend" style="margin:6px 0;"></div>
-        <div id="dayReadout" class="muted" style="min-height:1.3em;font-size:.82rem;"></div>
-        <div id="dayChart" style="width:100%;"></div>
-        <div class="muted" id="dayNote" style="margin-top:4px;font-size:.78rem;"></div>
-      </div>
-
       <details class="card" style="margin-bottom:14px;">
         <summary>The grid <span class="muted" style="font-weight:400">(every light by darkness × where you are, right now)</span></summary>
         <div id="stdGrid" style="overflow-x:auto;margin-top:8px;"></div>
       </details>
 
+    </section>
+
+    <section id="view-patterns" class="view">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="row"><h2>What goes together</h2><span class="muted" id="tgMeta"></span></div>
+        <div class="muted" style="margin-bottom:8px;">Every signal as yes/no per 5 minutes. <strong>Goes with</strong> = usually true at the same time (× = how much more than at a random moment). <strong>Usually</strong> = hours it's on at least half the time. <strong>Now</strong> = how often it's on at this hour on this kind of day: the simplest honest prediction.</div>
+        <div id="tgTable" style="overflow-x:auto;"></div>
+      </div>
       <details class="card" id="swInsights" ontoggle="if (this.open) loadSwitch(false)">
-        <summary>Learned patterns <span class="muted" style="font-weight:400">(under the hood: what Luxie found in your history; pin or merge here)</span></summary>
-        <div class="tui" id="tui" tabindex="0" aria-label="Luxie switchboard. Keys: up/down select, space mark, m merge, u unmerge, n name, 1-9 pick bulb, l p o i set mode, x lock">
+        <summary>Learned patterns <span class="muted" style="font-weight:400">(situations found in your history; pin or merge them here)</span></summary>
+        <div id="swSay" class="muted" role="status" style="margin:8px 0;"></div>
+        <div class="tui" id="tui" tabindex="0" aria-label="Learned patterns. Keys: up/down select, space mark, m merge, u unmerge, n name, 1-9 pick bulb, l p o i set mode, x lock">
           <div class="tui-body">
           <div class="tui-pane tui-list">
             <div class="tui-pane-title">STATES <span id="swMeta" class="tui-dim"></span></div>
@@ -540,53 +524,10 @@
       </details>
     </section>
 
-    <!-- LUXIE: the learner -->
-    <section id="view-luxie" class="view">
-      <div class="tui" style="margin-bottom:14px;">
-        <div class="tui-head">
-          <div class="luxie-cat" aria-hidden="true">
-            <svg viewBox="0 0 120 120" width="96" height="96">
-              <defs>
-                <radialGradient id="lxFur" cx="50%" cy="40%" r="65%"><stop offset="0" stop-color="#f6ecff"/><stop offset="1" stop-color="#cdb8f0"/></radialGradient>
-                <radialGradient id="lxEye" cx="50%" cy="35%" r="70%"><stop offset="0" stop-color="#ffd27a"/><stop offset=".55" stop-color="#ff8a4c"/><stop offset="1" stop-color="#7a2e9e"/></radialGradient>
-              </defs>
-              <path d="M22 50 L18 10 L48 32 Z" fill="url(#lxFur)" stroke="#8c6fc4" stroke-width="2"/>
-              <path d="M98 50 L102 10 L72 32 Z" fill="url(#lxFur)" stroke="#8c6fc4" stroke-width="2"/>
-              <path d="M24 44 L23 18 L42 33 Z" fill="#ffb3c8"/><path d="M96 44 L97 18 L78 33 Z" fill="#ffb3c8"/>
-              <ellipse cx="60" cy="64" rx="44" ry="38" fill="url(#lxFur)" stroke="#8c6fc4" stroke-width="2"/>
-              <g class="lx-eyes">
-                <ellipse cx="42" cy="62" rx="11" ry="14" fill="url(#lxEye)" stroke="#3b1b55" stroke-width="2"/>
-                <ellipse cx="78" cy="62" rx="11" ry="14" fill="url(#lxEye)" stroke="#3b1b55" stroke-width="2"/>
-                <ellipse cx="42" cy="64" rx="4" ry="9" fill="#2a0f3d"/><ellipse cx="78" cy="64" rx="4" ry="9" fill="#2a0f3d"/>
-                <circle cx="38" cy="55" r="4" fill="#fff"/><circle cx="74" cy="55" r="4" fill="#fff"/>
-                <circle cx="46" cy="70" r="1.8" fill="#fff"/><circle cx="82" cy="70" r="1.8" fill="#fff"/>
-              </g>
-              <ellipse cx="30" cy="80" rx="7" ry="3.5" fill="#ff9ab6" opacity=".7"/><ellipse cx="90" cy="80" rx="7" ry="3.5" fill="#ff9ab6" opacity=".7"/>
-              <path d="M56 78 q4 4 4 0 q0 4 4 0" fill="none" stroke="#3b1b55" stroke-width="2" stroke-linecap="round"/>
-              <path d="M57 74 l3 2.5 l3 -2.5 z" fill="#ff7b9c"/>
-              <g stroke="#8c6fc4" stroke-width="1.5" stroke-linecap="round"><path d="M14 72 l16 2"/><path d="M14 80 l16 -1"/><path d="M106 72 l-16 2"/><path d="M106 80 l-16 -1"/></g>
-              <path d="M32 98 q28 12 56 0" fill="none" stroke="#ff7b54" stroke-width="5" stroke-linecap="round"/>
-              <g class="lx-bulb"><circle cx="60" cy="108" r="7" fill="#ffe27a" stroke="#c98500" stroke-width="1.5"/><rect x="56.5" y="112" width="7" height="5" rx="1.5" fill="#8b949e"/></g>
-            </svg>
-          </div>
-          <div class="tui-say">
-            <div class="tui-title">LUXIE <span class="tui-dim">· the learner · room <span id="swRoom"></span></span></div>
-            <div id="swSay" class="tui-bubble">…</div>
-          </div>
-        </div>
-      </div>
-      <div class="card" style="margin-bottom:14px;">
-        <div class="row"><h2>What goes together</h2><span class="muted" id="tgMeta"></span></div>
-        <div class="muted" style="margin-bottom:8px;">Every signal as yes/no per 5 minutes. <strong>Goes with</strong> = usually true at the same time (× = how much more than at a random moment). <strong>Usually</strong> = hours it's on at least half the time. <strong>Now</strong> = how often it's on at this hour on this kind of day: the simplest honest prediction.</div>
-        <div id="tgTable" style="overflow-x:auto;"></div>
-      </div>
-        <details style="margin-top:8px;"><summary class="muted">Table view</summary><div id="dlTable" style="max-height:320px;overflow:auto;"></div></details>
-    </section>
-
     <section id="view-logs" class="view">
       <div class="card">
-        <h2>Audit log: every change and why</h2>
-        <table id="causalTable"><thead><tr><th>Time</th><th>Role</th><th>Change</th><th>Actor</th><th>Reason</th></tr></thead><tbody></tbody></table>
+        <h2>Every change, and why</h2>
+        <div style="overflow-x:auto;"><table id="causalTable"><thead><tr><th>Time</th><th>Light</th><th>Change</th><th>By</th><th>Why</th></tr></thead><tbody></tbody></table></div>
       </div>
     </section>
   </main>
@@ -628,38 +569,19 @@
       CURRENT_VIEW = name;
       document.querySelectorAll(".view").forEach(el => el.classList.remove("active"));
       document.querySelectorAll(".top-nav button").forEach(el => el.classList.remove("active"));
-      const noRoom = !ROOM && !["overview", "sensors"].includes(name);
+      const noRoom = !ROOM && name !== "overview";
       document.getElementById("view-" + (noRoom ? "noroom" : name)).classList.add("active");
       document.getElementById("nav-" + name).classList.add("active");
+      toggleMore(["data", "patterns", "logs"].includes(name));
       if (noRoom) return;
       if (name === "overview") loadOverview();
       if (name === "charts") loadCharts();
       if (name === "setup") loadSetup();
-      if (name === "sensors") loadSensors();
       if (name === "logs") loadLogs();
-      if (name === "echo") loadDataLab();
-      if (name === "flint") loadFlint();
-      if (name === "luxie") loadLuxieTab();
+      if (name === "data") loadDataLab();
+      if (name === "tune") loadTune();
+      if (name === "patterns") loadPatterns();
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     function esc(v) {
       return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -667,18 +589,7 @@
 
 
 
-    async function decideDevice(host, status, zone = null) {
-      await fetch(`./api/learn/${ROOM}/devices`, {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ host, status, zone })
-      });
-      loadPresenceData();
-    }
-
-
-
-
-    // ===================================================================== DATA LAB (Grafana-lite)
+    // ===================================================================== DATA
     const DL = { range: "today", series: null, summary: null, pick: [] };
     const INTENT_ORDER = ["wake", "day", "evening", "nightlight", "sleep", "away"];
     const cssv = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -704,8 +615,6 @@
       const s = await fetch(`./api/datalab/${ROOM}`).then(r => r.json());
       DL.summary = s;
       renderDlSummary(s);
-      loadYear();
-      loadPresenceData();
       fetch(`./api/storage`).then(r => r.json()).then(renderStorage);
       await loadSeries();
     }
@@ -933,7 +842,7 @@
         const t = el("text", { x: W - R - 102 + dx, y: top + 6, "dominant-baseline": "middle", fill: cssv("--muted"), "font-size": 10 }, lg); t.textContent = k;
       });
     }
-    // ---------------------------------------------------------------- storage (Luxie tab)
+    // ---------------------------------------------------------------- storage
     function renderStorage(st) {
       const keep = (t) => {
         const v = st.retention_days[t] ?? (t === "slots" ? st.retention_days["slots (5-min grid)"] : undefined);
@@ -944,7 +853,7 @@
         <div><span class="kpi">${st.file_mb}</span> MB on disk${st.reclaimable_mb ? ` (${st.reclaimable_mb} MB freed at the next weekly compaction)` : ""}</div>
         <table style="margin-top:6px;"><thead><tr><th>Table</th><th>Rows</th><th>Kept</th></tr></thead><tbody>${
           top.map(([t, n]) => `<tr><td>${esc(t)}</td><td>${n.toLocaleString()}</td><td>${esc(keep(t))}</td></tr>`).join("")}</tbody></table>
-        <div style="margin-top:6px;">Luxie learns from the last ${st.retention_days["slots (5-min grid)"]} days. The 5-minute grid is kept for ${st.retention_days["slot_archive"]} days, and changes you make to the lights are kept forever.</div>`;
+        <div style="margin-top:6px;">Lantern learns from the last ${st.retention_days["slots (5-min grid)"]} days. The 5-minute grid is kept for ${st.retention_days["slot_archive"]} days, and changes you make to the lights are kept forever.</div>`;
     }
 
     // ---------------------------------------------------------------- the year (24 x 365)
@@ -957,7 +866,7 @@
       const pill = document.getElementById("dlYearPill");
       if (!y.located) {
         pill.className = "pill"; pill.textContent = "no location";
-        document.getElementById("dlYearToday").textContent = "Needs your home's latitude/longitude: connect Home Assistant, or set latitude/longitude in settings.yaml.";
+        document.getElementById("dlYearToday").textContent = "Needs your home's latitude/longitude: connect Home Assistant and it's filled in.";
         ["dlYearHeat", "dlYearBoost", "dlYearShift"].forEach(id => document.getElementById(id).innerHTML = "");
         return;
       }
@@ -967,7 +876,7 @@
       const td = now.day || {};
       document.getElementById("dlYearToday").innerHTML = `<strong>Today</strong>: sunrise ${td.sunrise ?? "—"}, sunset ${td.sunset ?? "—"}, ${td.day_hours} h of daylight
         (shortest ${y.min_day_hours.toFixed(1)} h, longest ${y.max_day_hours.toFixed(1)} h) → winter lift <strong>+${now.boost_pct}%</strong>, <strong>+${now.kelvin_shift}K</strong>,
-        evening <strong>${now.evening_shift_min > 0 ? "+" : ""}${now.evening_shift_min} min</strong>. ${now.enabled ? "" : "Set <code>seasonal.enabled: true</code> to apply it."}
+        evening <strong>${now.evening_shift_min > 0 ? "+" : ""}${now.evening_shift_min} min</strong>. ${now.enabled ? "" : "Tick <strong>Apply to the lights</strong> to use it."}
         <span class="muted">(location from ${esc(y.location_source || "?")})</span>`;
       const learned = DL.summary?.seasonal;
       document.getElementById("dlYearLearned").textContent = learned?.weeks_covered
@@ -1030,7 +939,7 @@
     }
 
     window.addEventListener("scroll", () => { const t = document.getElementById("dlTip"); if (t) t.style.display = "none"; }, { passive: true });
-    window.addEventListener("resize", () => { if (document.getElementById("view-echo").classList.contains("active") && DL.series) { renderTimeline(DL.series); renderDlSummary(DL.summary); if (DL.year) renderYear(DL.year); } });
+    window.addEventListener("resize", () => { if (document.getElementById("view-data").classList.contains("active") && DL.series) { renderTimeline(DL.series); renderDlSummary(DL.summary); } if (CURRENT_VIEW === "tune" && DL.year) renderYear(DL.year); });
 
     async function loadHouseAreas() {
       const host = document.getElementById("houseAreas");
@@ -1068,7 +977,7 @@
       host.innerHTML = `
         <div class="row" style="margin-bottom:4px;">
           <label class="inline"><input type="checkbox" ${cfg.enabled ? "checked" : ""} ${locks.has("enabled") ? "disabled" : ""} onchange="tuneLift({enabled: this.checked}, true)" /> Apply to the lights</label>
-          <span>${lockBtn("enabled")} <button class="btn" onclick="resetLift()">Reset to settings.yaml</button></span>
+          <span>${lockBtn("enabled")} <button class="btn" onclick="resetLift()">Reset</button></span>
         </div>
         <div class="lift">${LIFT_FIELDS.map(([k, label, step, fmt]) => {
           const [lo, hi] = lim[k] || [0, 100];
@@ -1114,7 +1023,6 @@
     const bar = (share, w = 14) => "█".repeat(Math.round(share * w)) + "░".repeat(w - Math.round(share * w));
 
     async function loadSwitch(keepSel = true) {
-      document.getElementById("swRoom").textContent = ROOM;
       const d = await fetch(`./api/luxie/${ROOM}/states`).then(r => r.json());
       const prevId = SW.states[SW.sel]?.id;
       SW.states = d.states || []; SW.roles = d.roles || []; SW.live = d.live;
@@ -1126,13 +1034,13 @@
       if (document.getElementById("swInsights").open) document.getElementById("tui").focus({ preventScroll: true });
     }
 
-    function luxieSays(msg) { document.getElementById("swSay").innerHTML = msg; }
+    function patternSays(msg) { document.getElementById("swSay").innerHTML = msg; }
 
     function renderSwList() {
       const host = document.getElementById("swList");
       if (!SW.states.length) {
         host.innerHTML = `<div class="tui-dim">No states yet.</div>`;
-        luxieSays("Nya… nothing learned yet. Import some history on the <b>Echo</b> tab and I'll sniff out the patterns~");
+        patternSays("Nothing learned yet. Import some history first, under <b>More › Data</b>.");
         return;
       }
       host.innerHTML = SW.states.map((s, i) => `
@@ -1187,10 +1095,7 @@
         <div class="tui-pane-title">BULBS IN THIS STATE <span class="tui-dim">L learned · P pinned · O off · I ignore (hands off)</span></div>
         <table class="sw-bulbs"><tbody>${rows}</tbody></table>`;
       const pinned = Object.values(st.links || {}).filter(l => l.mode === "pinned").length;
-      const intentLine = { sleep: "Shh… a sleepy state. I keep things dim and cosy here~", nightlight: "Night-time wander! Just a little glow so you don't trip, nya.",
-        wake: "Good morning! This is when the day starts. Nothing beats wake-up~", evening: "Evening vibes. Warm light, soft and comfy.",
-        day: "Daytime! I let the sun do most of the work.", away: "Nobody's home… I'll keep the lights off and wait for you." }[st.intent] || "Hmm, a curious state.";
-      luxieSays(`${intentLine} <span class="tui-dim">State ${st.id} covers ${Math.round(st.share * 100)}% of the time${pinned ? `, and you've pinned ${pinned} bulb${pinned > 1 ? "s" : ""} here` : ""}.${SW.marked.size ? ` ${SW.marked.size} marked for merging (press m).` : ""}</span>`);
+      patternSays(`<span class="tui-dim">State ${st.id} covers ${Math.round(st.share * 100)}% of the time${pinned ? `, and you've pinned ${pinned} bulb${pinned > 1 ? "s" : ""} here` : ""}.${SW.marked.size ? ` ${SW.marked.size} marked for merging (press m).` : ""}</span>`);
     }
 
     function swSelect(i) { SW.sel = i; renderSwList(); loadSwDetail(); }
@@ -1198,7 +1103,7 @@
     async function swPost(url, body) {
       const res = await fetch(url, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}) });
       const out = await res.json();
-      if (!res.ok) { luxieSays(`Mrrp! ${esc(out.detail || "That didn't work.")}`); return null; }
+      if (!res.ok) { patternSays(`Not changed: ${esc(out.detail || "That didn't work.")}`); return null; }
       return out;
     }
     async function swLink(role, mode) {
@@ -1219,13 +1124,13 @@
     }
     async function swMerge() {
       const ids = [...SW.marked];
-      if (ids.length < 2) { luxieSays("Mark at least two states with <b>space</b>, then press <b>m</b> to merge them, nya~"); return; }
-      luxieSays("Merging… *purrs while thinking*");
+      if (ids.length < 2) { patternSays("Mark at least two states with <b>space</b>, then press <b>m</b> to merge them."); return; }
+      patternSays("Merging…");
       if (await swPost(`./api/luxie/${ROOM}/states/merge`, { ids })) { SW.marked.clear(); loadSwitch(false); }
     }
     async function swUnmerge() {
       const st = SW.states[SW.sel];
-      if (st.merged_from < 2) { luxieSays("That one isn't merged, so there's nothing to split~"); return; }
+      if (st.merged_from < 2) { patternSays("That one isn't merged, so there's nothing to split."); return; }
       if (await swPost(`./api/luxie/${ROOM}/states/${st.id}/unmerge`)) loadSwitch(false);
     }
     async function swName() {
@@ -1254,23 +1159,22 @@
       ev.preventDefault();
     });
 
-    // ===================================================================== THE STANDARD (Luxie page)
+    // ===================================================================== TUNE
     const STD = { m: null, locks: new Set(), timer: null };
     const lg = Math.log10;
 
-    async function loadFlint() {
+    async function loadTune() {
       await loadHouse();
       loadLux();
+      loadYear();
     }
 
-    async function loadLuxieTab() {
-      document.getElementById("swRoom").textContent = ROOM;
+    async function loadPatterns() {
       loadTogether();
       await loadSwitch(false);
-      luxieSays(`Hi! I'm Luxie, I learn how <b>${esc(ROOM)}</b> gets used. Below: what tends to happen together, and when. Soon I'll turn that into activity suggestions for Flint~`);
     }
 
-    function flintSays(msg) { document.getElementById("flintMsg").innerHTML = `🔥 <strong>Flint</strong> · ${msg}`; }
+    function tuneSays(msg) { document.getElementById("tuneMsg").innerHTML = msg; }
 
     async function loadHouse() {
       const [m, st] = await Promise.all([fetch("./api/house/model").then(r => r.json()), fetch("./api/house/structure").then(r => r.json())]);
@@ -1278,14 +1182,14 @@
       await loadEntities();
       STD.m = m; STD.locks = new Set(m.locks || []);
       renderStdErrors(m.errors || []);
-      if (!m.model) { flintSays("The house model has errors (in red below). Until they're fixed, rooms use their legacy rules."); return; }
+      if (!m.model) { tuneSays("Some settings don't fit together (in red below). Until they're fixed, rooms use their old rules."); return; }
       renderCurveControls(); renderZones();
       refreshStdLive();
       loadSuggest();
       const rm = m.model.rooms[ROOM];
-      flintSays(rm?.engine === "standard"
-        ? `Lighting <b>${esc(ROOM)}</b> along the general curve: darker room, brighter lights. Zones decide <i>where</i>; each light's settings decide <i>how</i>.`
-        : `<b>${esc(ROOM)}</b> still runs on its legacy hand-written rules (set <code>standard: { engine: standard }</code> in its room file to switch).`);
+      tuneSays(rm?.engine === "standard"
+        ? "The darker the room, the brighter its lights. The curve sets how much, then each light's own settings adjust it."
+        : "This room still uses hand-written rules, so the curve doesn't apply to it.");
     }
 
     async function refreshStdLive() {
@@ -1305,7 +1209,7 @@
 
     function renderStdErrors(errors) {
       document.getElementById("stdErrors").innerHTML = errors.length
-        ? `<div class="std-err"><strong>The house model isn't valid, so rooms fall back to their legacy rules:</strong><br>${errors.map(esc).join("<br>")}</div>` : "";
+        ? `<div class="std-err"><strong>These settings don't fit together, so rooms use their old rules for now:</strong><br>${errors.map(esc).join("<br>")}</div>` : "";
     }
 
     // ---------------------------------------------------------------- editing (one path at a time)
@@ -1319,10 +1223,10 @@
     async function stdPost(body) {
       const res = await fetch("./api/house/model", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
       const out = await res.json();
-      if (res.status === 423) { flintSays(`🔒 ${esc(out.detail)}`); return null; }
+      if (res.status === 423) { tuneSays(`🔒 ${esc(out.detail)}`); return null; }
       if (!res.ok) {
         const errs = out.detail?.errors || [String(out.detail)];
-        flintSays(`Not saved: ${errs.map(esc).join("; ")}`);
+        tuneSays(`Not saved: ${errs.map(esc).join("; ")}`);
         return null;
       }
       STD.m = out; STD.locks = new Set(out.locks || []);
@@ -1413,7 +1317,7 @@
         const cx = xs(Math.min(Math.max(luxNow, pts[0].lux), pts[pts.length - 1].lux));
         el("circle", { cx, cy: ys(lvl), r: 6, fill: cssv("--accent"), stroke: cssv("--panel"), "stroke-width": 2 }, svg);
         const right = cx > W * 0.6;
-        const t = el("text", { x: cx + (right ? -9 : 9), y: ys(lvl) - 9, "text-anchor": right ? "end" : "start", fill: cssv("--text"), "font-size": 11, "font-weight": 600 }, svg); t.textContent = `now ${Math.round(lvl)}% · darkness ${d.toFixed(2)}`;
+        const t = el("text", { x: cx + (right ? -9 : 9), y: Math.max(12, ys(lvl) - 9), "text-anchor": right ? "end" : "start", fill: cssv("--text"), "font-size": 11, "font-weight": 600 }, svg); t.textContent = `now ${Math.round(lvl)}% · darkness ${d.toFixed(2)}`;
       }
     }
 
@@ -1433,7 +1337,7 @@
       const roles = st?.evaluation?.roles || {};
       document.querySelectorAll(".std-chip.lvl").forEach(c => {
         const r = roles[c.dataset.level];
-        c.textContent = !r ? "—" : r.hands_off ? "hands off" : r.on ? `now ${r.brightness_pct}%` : "now off";
+        c.textContent = !r ? "—" : r.hands_off ? "not controlled" : r.on ? `now ${r.brightness_pct}%` : "now off";
       });
     }
 
@@ -1441,7 +1345,7 @@
     function renderTrace(st) {
       const host = document.getElementById("stdTrace");
       const roles = st?.evaluation?.roles || {};
-      document.getElementById("stdNowMeta").textContent = st?.inputs ? `${st.inputs.occupied ? "occupied" : "empty"} · ${Math.round(st.inputs.ambient_lux)} lx · ${st.ha_connected ? "live" : "sandbox"}` : "";
+      document.getElementById("stdNowMeta").textContent = st?.inputs ? `${st.inputs.occupied ? "occupied" : "empty"} · ${st.inputs.lux_source === "unavailable" ? "going by the sun" : `${Math.round(st.inputs.ambient_lux)} lx`} · ${st.ha_connected ? "live" : "not connected"}` : "";
       host.innerHTML = Object.values(roles).map((r, k) => {
         const tr = r.breakdown.trace || [];
         const steps = tr.length ? tr.map(t => `<span class="st" title="${esc(t.note || "")}"><b>${t.stage}</b>${t.out == null ? esc(t.note || "") : t.stage === "darkness" ? t.out : `${Math.round(t.out)}%`}</span>`).join("→")
@@ -1457,20 +1361,20 @@
     const DAY_SERIES = [
       { key: "sun", label: "Sun", color: "--s3", fmt: (p) => p.sun_elev == null ? "—" : `${p.sun_elev.toFixed(0)}° high` },
       { key: "room_lux_pct", label: "Room brightness", color: "--s4", fmt: (p) => p.room_lux == null ? "no data" : `${p.room_lux} lx typical` },
-      { key: "gate", label: "Sleep gate", color: "--red", fmt: (p) => p.gate >= 50 ? "closed (night cap)" : p.gate > 5 ? "easing" : "open" },
-      { key: "light", label: "Flint sets", color: "--s1", fmt: (p) => p.light == null ? "—" : `${Math.round(p.light)}% if you're in` },
+      { key: "gate", label: "Night cap", color: "--red", fmt: (p) => p.gate >= 50 ? "on" : p.gate > 5 ? "easing" : "off" },
+      { key: "light", label: "Lantern sets", color: "--s1", fmt: (p) => p.light == null ? "—" : `${Math.round(p.light)}% if you're in` },
     ];
     function renderDay(d) {
       const host = document.getElementById("dayChart");
       if (!host) return;
       document.getElementById("dayLegend").innerHTML = DAY_SERIES.map(sr => `<span style="display:inline-flex;align-items:center;gap:6px;margin-right:14px;font-size:.82rem;"><i style="width:14px;height:3px;border-radius:2px;background:${cssv(sr.color)}"></i>${sr.label}</span>`).join("");
-      if (!d) { host.innerHTML = `<div class="muted">The day chart needs a valid house model.</div>`; return; }
+      if (!d) { host.innerHTML = `<div class="muted">Fix the settings above to see this.</div>`; return; }
       const pts = d.points;
       const W = Math.max(300, host.clientWidth), H = 230, L = 36, R = 10, T = 10, B = 26;
       const xs = (m) => L + (m / 1440) * (W - L - R);
       const ys = (v) => T + (1 - v / 100) * (H - T - B);
       host.innerHTML = "";
-      const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "24 hour chart: sun, room brightness, sleep gate and Flint's level" }, host);
+      const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "24 hour chart: sun, room brightness, night cap and Lantern's level" }, host);
       [0, 50, 100].forEach(v => {
         el("line", { x1: L, x2: W - R, y1: ys(v), y2: ys(v), stroke: cssv("--grid") }, svg);
         const t = el("text", { x: L - 6, y: ys(v), "text-anchor": "end", "dominant-baseline": "middle", fill: cssv("--muted"), "font-size": 10 }, svg); t.textContent = `${v}%`;
@@ -1508,14 +1412,14 @@
       hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); show(nowPt); });
       document.getElementById("dayNote").textContent =
         `Shapes are each scaled to their own 0–100%: hover for the real numbers. Room brightness is the average of the last ${d.lux_days || 0} days of your sensor` +
-        (d.has_daylight_model ? "" : " (no daylight model yet: Flint uses the sun's height alone; use Apply learned on the lux card)") +
-        `. The gate follows the night window ${d.night.from}–${d.night.to}, capping lights at ${Math.round(d.night.cap)}%.`;
+        (d.has_daylight_model ? "" : " (daylight isn't learned yet, so this uses the sun's height alone; use Apply learned under Lamps and daylight)") +
+        `. The night cap runs ${d.night.from}–${d.night.to} and holds lights to ${Math.round(d.night.cap)}%.`;
     }
 
     // ---------------------------------------------------------------- the grid
     function renderGrid(g) {
       const host = document.getElementById("stdGrid");
-      if (!g) { host.innerHTML = `<div class="muted">The grid needs a valid house model.</div>`; return; }
+      if (!g) { host.innerHTML = `<div class="muted">Fix the settings above to see this.</div>`; return; }
       const label = (s) => s === "away" ? "Nobody here" : s === "room" ? "In the room" : `At ${s.slice(5)} <span class="std-chip">${g.zone_modes[s.slice(5)]}</span>`;
       const cell = (s, lv) => `<div class="std-cell">${g.lights.map((l, k) => {
         const v = g.cells[`${s}|${lv}`][l];
@@ -1542,10 +1446,10 @@
         const res = await fetch("./api/house/model/import", { method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({ overrides: data.overrides || {}, locks: data.locks || [] }) });
         const out = await res.json();
-        if (!res.ok) { flintSays(`That file doesn't fit: ${(out.detail?.errors || [out.detail]).map(esc).join("; ")}`); return; }
-        flintSays("Imported: every setting checked out.");
+        if (!res.ok) { tuneSays(`That file doesn't fit: ${(out.detail?.errors || [out.detail]).map(esc).join("; ")}`); return; }
+        tuneSays("Imported: every setting checked out.");
         loadHouse();
-      } catch (e) { flintSays("That doesn't look like a Lantern model file."); }
+      } catch (e) { tuneSays("That doesn't look like a Lantern model file."); }
     }
 
 
@@ -1555,7 +1459,10 @@
       applyRoomChrome();
       showMainView("setup");
     }
-    function toggleLabs() { document.querySelector(".top-nav").classList.toggle("labs"); }
+    function toggleMore(open) {
+      const on = document.querySelector(".top-nav").classList.toggle("more", open);
+      document.getElementById("nav-more").setAttribute("aria-expanded", on);
+    }
 
     function updateHeaderBadges(haConnected, dryRun) {
       document.getElementById("headerBadges").innerHTML = `
@@ -1579,7 +1486,7 @@
           </div>
           ${data.ha_connected ? `
           <div class="row" style="margin:10px 0;">
-            <div><div class="kpi">${r.ambient_lux != null ? Math.round(r.ambient_lux) : "—"} <span class="muted">lux</span></div><div class="muted">${r.media_state === "playing" ? "TV on" : "TV off"}</div></div>
+            <div><div class="kpi">${esc(liWord(r.light.word))}</div><div class="muted">${r.light.lux != null ? fmtLux(r.light.lux) : "going by the sun"}${r.media_state === "playing" ? " · TV on" : ""}</div></div>
             <div><div class="kpi">${r.active_roles}/${r.total_roles}</div><div class="muted">lights would be on</div></div>
           </div>` : ""}
           ${(r.warnings || []).map(w => `<div class="muted" style="color:var(--gold);margin-bottom:6px;">⚠ ${esc(w)}</div>`).join("")}
@@ -2001,68 +1908,9 @@
     async function loadLogs() {
       const data = await fetch(`./api/luxie/${ROOM}/logs`).then(r => r.json());
       document.querySelector("#causalTable tbody").innerHTML = data.causal_logs.map(c => `
-        <tr><td>${c.ts.slice(11, 19)}</td><td>${esc(c.role)}</td><td>${c.from_bri}% → <strong>${c.to_bri}%</strong></td>
-          <td><code>${esc(c.actor)}</code></td><td>${esc(c.reason)}</td></tr>`).join("") ||
+        <tr><td>${new Date(c.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>${c.role.startsWith("(") ? `<td colspan="2" class="muted">${c.role === "(intention)" ? "Intention" : "Setup"}</td>` : `<td>${esc(c.role)}</td><td>${c.from_bri}% → <strong>${c.to_bri}%</strong></td>`}
+          <td>${esc(c.actor === "flint" ? "Lantern" : c.actor)}</td><td>${esc(c.reason)}</td></tr>`).join("") ||
         "<tr><td colspan='5' class='muted'>No changes logged yet.</td></tr>";
-    }
-
-    function renderPresenceTree(p) {
-      const el = document.getElementById("presenceTree");
-      if (!p) { el.innerHTML = "<div class='muted'>No presence snapshot yet.</div>"; return; }
-      const rec = document.getElementById("recordingPill");
-      rec.className = "pill " + (p.recorded ? "ok" : "alert");
-      rec.textContent = p.recorded ? "● recording" : "not connected";
-      if (!p.recorded) { el.innerHTML = "Connect Home Assistant to see live presence, zones and signals here."; return; }
-      const health = window._signalHealth || {};
-      const sigRow = s => `<div style="margin-left:14px;">
-          <span class="tag" style="color:${!s.available ? 'var(--red)' : s.active ? 'var(--green)' : 'var(--muted)'}">${s.source}</span>
-          ${esc(s.name)}: <strong>${!s.available ? 'unavailable' : s.active ? 'active' : 'idle'}</strong>
-          <span class="muted">${esc(s.detail || (s.value ?? ""))}</span>
-          ${(health[s.key]?.issues || []).map(i => `<span class="pill alert">${esc(i)}</span>`).join(" ")}</div>`;
-      const zones = Object.entries(p.zones).map(([zname, z]) => `
-        <div class="breakdown">
-          <div class="row"><strong>Zone · ${esc(zname)}</strong>
-            <span class="pill ${z.occupied ? 'ok' : ''}">${z.raw ? 'present' : z.held ? 'held (clear delay)' : 'clear'}</span></div>
-          ${Object.entries(z.sensors).map(([e, st]) => `<div style="margin-left:14px;"><code>${esc(e)}</code> = ${esc(st)}</div>`).join("")}
-          ${p.signals.filter(s => s.scope === zname).map(sigRow).join("")}
-        </div>`).join("");
-      el.innerHTML = `
-        <div class="breakdown"><div class="row"><strong>Room</strong>
-          <span class="pill ${p.occupied ? 'ok' : ''}">${p.occupied ? (p.room_held ? 'held (clear delay)' : 'someone here') : 'empty'}</span></div>
-          ${p.signals.filter(s => s.scope === "room").map(sigRow).join("")}
-          <div style="margin-top:4px;">Still for <strong>${p.idle_minutes} min</strong></div></div>
-        ${zones}`;
-    }
-
-    async function loadPresenceData() {
-      const data = await fetch(`./api/presence/${ROOM}`).then(r => r.json());
-      window._signalHealth = data.signal_health || {};
-      renderPresenceTree(data.snapshot);
-      const net = data.opnsense;
-      const np = document.getElementById("netPill");
-      np.className = "pill " + (net.ready ? "ok" : net.configured ? "alert" : "");
-      np.textContent = net.ready ? `${net.host_count} hosts` : net.configured ? "error" : "not set up";
-      const dev = await fetch(`./api/learn/${ROOM}/devices`).then(r => r.json());
-      const zoneNames = Object.keys(dev.zone_base_rates || {});
-      document.getElementById("devSummary").textContent = net.ready
-        ? `${dev.presence_minutes} minutes of recorded presence (last ${dev.days} days) · ${dev.devices.length} active devices seen` : "";
-      const kindCls = {zone: "ok", room: "info", background: ""};
-      document.querySelector("#netTable tbody").innerHTML = dev.devices.slice(0, 30).map(d => {
-        const best = d.zones.find(z => z.zone === d.best_zone);
-        const ev = best ? `${Math.round(best.p_zone * 100)}% of its busy time ${esc(best.zone)} occupied (×${best.lift})`
-                        : `${Math.round(d.p_life * 100)}% of its busy time someone was home`;
-        let action = "";
-        if (d.status === "accepted") action = `<span class="pill ok">linked → ${esc(d.linked_zone)}</span> <button class="btn" onclick="decideDevice('${esc(d.host)}','clear')">Unlink</button>`;
-        else if (d.status === "ignored") action = `<span class="pill">ignored</span> <button class="btn" onclick="decideDevice('${esc(d.host)}','clear')">Undo</button>`;
-        else if (d.kind !== "background") action = `
-          <select data-host="${esc(d.host)}">${zoneNames.map(z => `<option ${z === d.best_zone ? "selected" : ""}>${esc(z)}</option>`).join("")}</select>
-          <button class="btn ${d.propose ? "primary" : ""}" onclick="decideDevice('${esc(d.host)}','accepted',this.previousElementSibling.value)">Link</button>
-          <button class="btn" onclick="decideDevice('${esc(d.host)}','ignored')">Ignore</button>`;
-        return `<tr><td><strong>${esc(d.hostname || d.host)}</strong><div class="muted">${esc(d.host)} · ${d.active_minutes} busy min${d.enough_data ? "" : " (not enough yet)"}</div></td>
-          <td><span class="pill ${kindCls[d.kind]}">${d.kind}</span></td><td class="muted">${ev}</td><td>${action}</td></tr>`;
-      }).join("") || `<tr><td colspan="4" class="muted">${!net.configured ? "Network devices are not a data source yet."
-          : !net.ready ? esc(net.last_error || "waiting for first poll")
-          : "Collecting: devices appear once they've been busy while presence was being recorded."}</td></tr>`;
     }
 
     function renderDlSummary(s) {
@@ -2096,7 +1944,7 @@
     }
 
 
-    // ---------------------------------------------------------------- Flint: lux model
+    // ---------------------------------------------------------------- lamps and daylight
     async function loadLux() {
       const m = await fetch(`./api/flint/${ROOM}/lux`).then(r => r.json());
       const sen = m.sensor || {};
@@ -2156,8 +2004,8 @@
     async function luxApply() {
       const res = await fetch(`./api/flint/${ROOM}/lux/apply`, { method: "POST" });
       const out = await res.json();
-      if (!res.ok) { flintSays(`Not applied: ${esc(typeof out.detail === "string" ? out.detail : (out.detail?.errors || []).join("; "))}`); return; }
-      flintSays("Applied the learned lux calibration. Each value is now in the light's settings, where you can see, change or lock it.");
+      if (!res.ok) { tuneSays(`Not applied: ${esc(typeof out.detail === "string" ? out.detail : (out.detail?.errors || []).join("; "))}`); return; }
+      tuneSays("Applied the learned lux calibration. Each value is now in the light's settings, where you can see, change or lock it.");
       STD.m = out; renderZones(); refreshStdLive(); loadLux();
     }
 
@@ -2187,12 +2035,7 @@
         list.map(x => `<option value="${esc(x.entity_id)}">${esc(x.name)} (${esc(x.entity_id)})</option>`).join("");
     }
 
-    // ---------------------------------------------------------------- Flint: room › zones › lights
-    function sensorChips(list, removeFn) {
-      return list.map(e => `<span class="std-chip" title="${esc(e)}">${esc(entName(e))} <a href="#" onclick="${removeFn}('${esc(e)}');return false;" aria-label="remove">✕</a></span>`).join(" ")
-        || `<span class="muted">none</span>`;
-    }
-
+    // ---------------------------------------------------------------- each light
     function renderZones() {
       const room = STD.m.model.rooms[ROOM];
       const raw = SX.struct?.rooms?.[ROOM];
@@ -2203,33 +2046,17 @@
       const owner = {};
       Object.entries(zonesRaw).forEach(([z, zr]) => (zr.lights || []).forEach(l => owner[l] = z));
       const zones = ["room", ...Object.keys(zonesRaw)];
-      const pres = (raw.presence || {}).sensors || [];
-      const roomCard = `<div class="std-zone" style="grid-column:1/-1;">
-          <div class="row"><h3>Room sensors</h3>
-            <span><button class="btn" onclick="addZone()">+ Add zone</button>
-            <button class="btn" ${SX.sel.size < 2 ? "disabled" : ""} onclick="mergeSelected()">Merge selected lights${SX.sel.size ? ` (${SX.sel.size})` : ""}</button></span></div>
-          <div class="std-ctl" style="margin-top:4px;">
-            <label><span class="t">Presence</span><span>${sensorChips(pres, "roomPresRemove")}</span>
-              <select onchange="roomPresAdd(this.value)">${entityOptions("presence", pres)}</select></label>
-            <label><span class="t">Lux (indoor)</span><select onchange="roomSet({lux_sensor: this.value})">${entityOptions("lux", [], true).replace(`value="${esc(raw.lux_sensor || "")}"`, `value="${esc(raw.lux_sensor || "")}" selected`)}</select></label>
-            <label><span class="t">TV / media</span><select onchange="roomSet({media_sensor: this.value})">${entityOptions("media", [], true).replace(`value="${esc(raw.media_sensor || "")}"`, `value="${esc(raw.media_sensor || "")}" selected`)}</select></label>
-            <label><span class="t">Clear after</span><input type="number" min="0" max="3600" step="30" style="width:90px" value="${(raw.presence || {}).clear_delay_seconds ?? 180}" onchange="roomSet({clear_delay_seconds: +this.value})" /> s</label>
-          </div></div>`;
-      host.innerHTML = roomCard + zones.map(z => {
+      host.innerHTML = zones.map(z => {
         const zr = zonesRaw[z] || {};
         const mine = lights.filter(l => (owner[l] || "room") === z);
         const head = z === "room"
-          ? `<div class="muted" style="margin-bottom:6px;">Lights not owned by a zone. They follow room presence.</div>`
+          ? `<div class="muted" style="margin-bottom:6px;">On whenever someone is in the room.</div>`
           : `<div class="std-ctl" style="margin:0 0 6px;">
-              <label><span class="t">Mode</span><select onchange="zoneSet('${esc(z)}', {mode: this.value})">${["join", "own"].map(m => `<option ${m === (zr.mode || "join") ? "selected" : ""}>${m}</option>`).join("")}</select></label>
               ${(zr.mode || "join") === "own" ? `<label><span class="t">Idle level</span><input type="range" min="0" max="100" step="1" value="${zr.idle_pct ?? 0}"
                  oninput="this.nextElementSibling.textContent=this.value+'%'; zoneIdle('${esc(z)}', +this.value)" /><span class="v">${zr.idle_pct ?? 0}%</span></label>` : ""}
-              <label><span class="t">Presence</span><span>${sensorChips(zr.presence || [], `((e)=>zonePresRemove('${esc(z)}', e))`)}</span>
-                <select onchange="zonePresAdd('${esc(z)}', this.value)">${entityOptions("presence", zr.presence || [])}</select></label>
             </div>`;
-        const title = z === "room" ? "Room (general)" : `Zone · ${esc(z)}`;
-        const del = z === "room" ? "" : `<button class="btn danger" onclick="removeZone('${esc(z)}')">Remove zone</button>`;
-        return `<div class="std-zone"><div class="row"><h3>${title} <span class="std-chip">${mine.length} light${mine.length === 1 ? "" : "s"}</span></h3>${del}</div>
+        const title = z === "room" ? "The whole room" : esc(z);
+        return `<div class="std-zone"><div class="row"><h3>${title} <span class="std-chip">${mine.length} light${mine.length === 1 ? "" : "s"}</span></h3></div>
           ${head}${mine.map(l => lightCard(l, room.lights[l] || {}, z, zones, raw.bulbs[l] || [])).join("") || `<div class="muted">No lights here.</div>`}</div>`;
       }).join("");
     }
@@ -2240,13 +2067,11 @@
         ls.soft_start !== "never" ? `soft ${ls.soft_start === "always" ? "always" : "1st"}·${ls.soft_start_speed}` : null, ls.enabled ? null : "hands off",
         entities.length > 1 ? `${entities.length} bulbs` : null].filter(Boolean);
       return `<details class="std-light" data-light="${esc(name)}">
-        <summary><span class="nm"><input type="checkbox" title="select to merge" ${SX.sel.has(name) ? "checked" : ""} onclick="event.stopPropagation(); toggleSel('${esc(name)}', this.checked)" /> <strong>${esc(name)}</strong></span>
+        <summary><span class="nm"><strong>${esc(name)}</strong></span>
           <span>${chips.map(c => `<span class="std-chip">${esc(c)}</span>`).join(" ")} <span class="std-chip lvl" data-level="${esc(name)}">—</span></span></summary>
-        <div class="muted" style="margin:4px 0;">${entities.map(e => `<code title="${esc(e)}">${esc(entName(e))}</code>`).join(" ")}
-          ${entities.length > 1 ? ` <button class="btn" onclick="splitGroup('${esc(name)}')">Split into single lights</button>` : ""}</div>
+        <div class="muted" style="margin:4px 0;">${entities.map(e => `<code title="${esc(e)}">${esc(entName(e))}</code>`).join(" ")}</div>
         <div class="std-ctl">
-          <label><span class="t">Owned by</span><select onchange="stdMove('${esc(name)}', '${zone}', this.value)">${zones.map(z => `<option ${z === zone ? "selected" : ""}>${z}</option>`).join("")}</select></label>
-          <label><span class="t">Flint drives it</span><input type="checkbox" ${ls.enabled ? "checked" : ""} ${isLocked(p + ".enabled") ? "disabled" : ""} onchange="stdSet('${p}.enabled', this.checked, true)" />${lockBtnStd(p + ".enabled")}</label>
+          <label><span class="t">Lantern controls it</span><input type="checkbox" ${ls.enabled ? "checked" : ""} ${isLocked(p + ".enabled") ? "disabled" : ""} onchange="stdSet('${p}.enabled', this.checked, true)" />${lockBtnStd(p + ".enabled")}</label>
           ${selectCtl(p + ".curve", "Follows", ls.curve, ["natural", "brightness_only", "fixed", "switch"])}
           ${ls.curve === "fixed" ? rangeCtl(p + ".fixed_pct", "Fixed at", ls.fixed_pct, 1, 100, 1, (v) => `${Math.round(v)}%`) : ""}
           ${rangeCtl(p + ".scale", "Scale", ls.scale, 0.25, 2, 0.05, (v) => `×${(+v).toFixed(2)}`)}
@@ -2261,12 +2086,9 @@
     }
 
     async function structureDone(out, msg) {
-      if (out.error) { flintSays(`Not changed: ${esc(out.error)}`); return; }
-      flintSays(msg);
+      if (out.error) { tuneSays(`Not changed: ${esc(out.error)}`); return; }
+      tuneSays(msg);
       await loadHouse();
-    }
-    async function stdMove(light, from, to) {
-      structureDone(await sReq(`./api/house/rooms/${ROOM}/lights/move`, { light, zone: to }), `<b>${esc(light)}</b> now belongs to <b>${esc(to)}</b>.`);
     }
     async function zoneSet(zone, fields) {
       structureDone(await sReq(`./api/house/rooms/${ROOM}/zones/${zone}`, fields, "PATCH"), `Zone <b>${esc(zone)}</b> updated.`);
@@ -2275,51 +2097,6 @@
       clearTimeout(SX.idleTimer);
       SX.idleTimer = setTimeout(() => zoneSet(zone, { idle_pct: v }), 300);
     }
-    function zonePresAdd(zone, e) {
-      if (!e) return;
-      const cur = SX.struct.rooms[ROOM].presence.zones[zone].presence || [];
-      zoneSet(zone, { presence: [...cur, e] });
-    }
-    function zonePresRemove(zone, e) {
-      const cur = SX.struct.rooms[ROOM].presence.zones[zone].presence || [];
-      zoneSet(zone, { presence: cur.filter(x => x !== e) });
-    }
-    async function roomSet(fields) {
-      structureDone(await sReq(`./api/house/rooms/${ROOM}`, fields, "PATCH"), "Room sensors updated.");
-    }
-    function roomPresAdd(e) {
-      if (!e) return;
-      roomSet({ presence: [...(SX.struct.rooms[ROOM].presence.sensors || []), e] });
-    }
-    function roomPresRemove(e) {
-      roomSet({ presence: (SX.struct.rooms[ROOM].presence.sensors || []).filter(x => x !== e) });
-    }
-    async function addZone() {
-      const name = slugId(await uiAsk("What do you call this part of the room?", { input: true, placeholder: "e.g. reading chair", ok: "Add zone" }) || "");
-      if (!name) return;
-      structureDone(await sReq(`./api/house/rooms/${ROOM}/zones`, { name }),
-        `Zone <b>${esc(name)}</b> added. Give it a presence sensor (or leave it as a group that follows the room) and move lights into it.`);
-    }
-    async function removeZone(zone) {
-      if (!await uiAsk(`Remove zone ${zone}? Its lights go back to following the room.`, { ok: "Remove", danger: true })) return;
-      structureDone(await sReq(`./api/house/rooms/${ROOM}/zones/${zone}`, null, "DELETE"), `Zone <b>${esc(zone)}</b> removed; its lights follow the room now.`);
-    }
-    function toggleSel(name, on) {
-      on ? SX.sel.add(name) : SX.sel.delete(name);
-      renderZones();
-    }
-    async function mergeSelected() {
-      const groups = [...SX.sel];
-      const name = slugId(await uiAsk(`Merge ${groups.join(", ")} into one light group called:`, { input: true, value: groups[0], ok: "Merge" }) || "");
-      if (!name) return;
-      SX.sel.clear();
-      structureDone(await sReq(`./api/house/rooms/${ROOM}/lights/merge`, { groups, name }), `Merged into <b>${esc(name)}</b>: they now move together.`);
-    }
-    async function splitGroup(name) {
-      if (!await uiAsk(`Split ${name} back into one light group per bulb?`, { ok: "Split" })) return;
-      structureDone(await sReq(`./api/house/rooms/${ROOM}/lights/${name}/split`), `<b>${esc(name)}</b> split into single lights.`);
-    }
-
     // ---------------------------------------------------------------- Home: add / remove rooms
     async function removeRoom(room, label) {
       if (!await uiAsk(`Remove ${label}?\n\nLantern lets go of its lights, exactly as they are. History and settings are kept, so adding it back later picks up where it left off.`, { ok: "Remove", danger: true })) return;
@@ -2371,7 +2148,7 @@
       const taken = new Set((SX.ents.lights || []).filter(x => x.room).map(x => x.entity_id));
       const ids = (k) => (SX.ents[k] || []).map(x => x.entity_id);
       if (!p) p = { room: "", friendly_name: "", lights: {}, presence: [], lux_sensor: null, media_sensors: [],
-                    candidates: { lights: ids("lights"), presence: ids("presence"), lux: ids("lux"), media: ids("media") } };
+                    candidates: { lights: ids("lights"), presence: ids("presence"), lux: (SX.ents.lux || []).filter(x => !x.summary).map(x => x.entity_id), media: ids("media") } };
       const c = p.candidates, chosen = new Set(Object.values(p.lights).flat());
       const tick = (name, e, on) => `<label class="ar-pick"><input type="checkbox" name="${name}" value="${esc(e)}" ${on ? "checked" : ""}/><span>${esc(entName(e))}<small>${esc(e)}</small></span></label>`;
       const pick = (id, list, cur) => `<select id="${id}"><option value="">None</option>${list.map(e => `<option value="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(entName(e))}</option>`).join("")}</select>`;
@@ -2454,7 +2231,7 @@
 
     // ---------------------------------------------------------------- SETUP: rooms, zones, entities (associations only)
     const SU = { tab: "general" };
-    const SU_TABS = [["general", "General"], ["echo", "Echo · presence"], ["luxie", "Luxie · lux"], ["flint", "Flint · lights"], ["intentions", "Intentions"]];
+    const SU_TABS = [["general", "Room"], ["sensors", "Sensors"], ["lights", "Lights"], ["intentions", "Intentions"]];
     const q = (v) => JSON.stringify(v).replace(/"/g, "&quot;");
 
     async function loadSetup() {
@@ -2466,20 +2243,14 @@
       const out = await promise;
       const m = document.getElementById("suMsg");
       if (out.error) { m.innerHTML = `<span style="color:var(--red)">Not changed: ${esc(out.error)}</span>`; return; }
-      m.textContent = msg || "Saved.";
+      m.style.color = ""; m.textContent = msg || "Saved.";
       SX.struct = { rooms: out.rooms, errors: out.errors };
       renderSetup();
     }
     const suRoom = () => SX.struct?.rooms?.[ROOM];
     function suScopes(raw) {
       const zones = (raw.presence || {}).zones || {};
-      return [["room", "Room (general)", null], ...Object.keys(zones).map(z => [z, z, zones[z]])];
-    }
-    function suChips(list, removeJs) {
-      return `<span class="su-chips">${list.map(e => `<span class="std-chip" title="${esc(e)}">${esc(entName(e))} <a href="#" onclick="${removeJs(e)};return false;" aria-label="remove">✕</a></span>`).join("") || `<span class="muted">none</span>`}</span>`;
-    }
-    function suPick(kind, cur, none) {
-      return `<option value="">${none || "— none —"}</option>` + (SX.ents?.[kind] || []).map(x => `<option value="${esc(x.entity_id)}" ${x.entity_id === cur ? "selected" : ""}>${esc(x.name)} (${esc(x.entity_id)})</option>`).join("");
+      return [["room", "The whole room", null], ...Object.keys(zones).map(z => [z, z, zones[z]])];
     }
 
     function renderSetup() {
@@ -2488,18 +2259,19 @@
       if (!raw) { body.innerHTML = `<div class="muted">No room selected. Add one on Home.</div>`; return; }
       document.getElementById("suTitle").textContent = `${raw.friendly_name || ROOM} · setup`;
       document.getElementById("suTabs").innerHTML = SU_TABS.map(([k, l]) => `<button class="${SU.tab === k ? "active" : ""}" onclick="SU.tab='${k}';renderSetup()">${l}</button>`).join("");
-      body.innerHTML = ({ general: suGeneral, echo: suEcho, luxie: suLuxie, flint: suFlint, intentions: suIntentions })[SU.tab](raw);
+      body.innerHTML = ({ general: suGeneral, sensors: suSensors, lights: suLights, intentions: suIntentions })[SU.tab](raw);
     }
 
-    // General: the room's name and its zones
+    const suN = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+    // Room: its name and its zones
     function suGeneral(raw) {
       const zones = (raw.presence || {}).zones || {};
       const rows = Object.entries(zones).map(([z, zr]) => `<div class="su-scope"><div><strong>${esc(z)}</strong></div>
-        <div class="row"><span class="muted">${(zr.presence || []).length} presence · ${zr.lux_sensor ? "own lux" : "room lux"} · ${(zr.lights || []).length} light group(s)</span>
+        <div class="row"><span class="muted">${suN((zr.presence || []).length, "sensor")} · ${suN((zr.lights || []).length, "light")}</span>
         <button class="btn danger" onclick="suZoneDel('${esc(z)}')">Delete zone</button></div></div>`).join("");
       return `<div class="std-ctl"><label><span class="t">Room name</span><input value="${esc(raw.friendly_name || "")}" onchange="suDo(sReq('./api/house/rooms/${ROOM}', {friendly_name: this.value}, 'PATCH'), 'Renamed.')"/></label></div>
         <h3 style="margin-top:12px;">Zones <button class="btn" onclick="suZoneAdd()">+ Add zone</button></h3>
-        <div class="muted">A zone is a part of the room (sofa, desk). Without its own presence sensor it is just a named group that follows the room.</div>
+        <div class="muted">A zone is a part of the room (sofa, desk). Give it its own sensor and its lights can follow just that spot.</div>
         ${rows || `<div class="muted" style="margin-top:6px;">No zones yet.</div>`}`;
     }
     async function suZoneAdd() {
@@ -2511,7 +2283,6 @@
     }
     const suRemoveRoom = () => removeRoom(ROOM, suRoom()?.friendly_name || ROOM);
 
-    // Echo: presence sensors per scope (+ clear delay, TV signal, zone mode)
     const suMedia = (list) => suDo(sReq(`./api/house/rooms/${ROOM}`, { media_sensors: list }, "PATCH"));
     const suMediaAdd = (e) => e && suMedia([...(suRoom().media_sensors || []), e]);
     const suRoomPres = (list) => suDo(sReq(`./api/house/rooms/${ROOM}`, { presence: list }, "PATCH"));
@@ -2519,48 +2290,93 @@
     const suZonePres = (z, list) => suDo(sReq(`./api/house/rooms/${ROOM}/zones/${z}`, { presence: list }, "PATCH"));
     const suZonePresAdd = (z, e) => e && suZonePres(z, [...(suRoom().presence.zones[z].presence || []), e]);
 
-    function suEcho(raw) {
-      const pres = (raw.presence || {}).sensors || [];
-      const zones = (raw.presence || {}).zones || {};
+    // ---- Sensors: what's attached, and what each one says right now. One request, one answer, for the whole tab.
+    const liWord = (w) => w ? w[0].toUpperCase() + w.slice(1) : "—";
+    async function suReadings() {
+      const room = ROOM;
+      const d = await fetch(`./api/rooms/${room}/readings`).then(r => r.ok ? r.json() : null).catch(() => null);
+      if (room !== ROOM || SU.tab !== "sensors" || CURRENT_VIEW !== "setup") return;
+      SU.read = d; SU.readRoom = room;
+      document.getElementById("suLight").innerHTML = suLightHtml();
+      document.querySelectorAll("#suBody [data-now]").forEach(n => { n.outerHTML = suNow(n.dataset.now); });
+    }
+    function suNow(entity) {
+      const r = SU.readRoom === ROOM ? SU.read : null;
+      const all = r ? [...r.people.sensors, ...Object.values(r.people.zones).flatMap(z => z.sensors), ...r.media.devices] : [];
+      const e = all.find(x => x.entity === entity);
+      const word = !r ? "" : !r.connected ? "not connected" : !e || !e.ok ? "not reporting" : e.entity.startsWith("binary_sensor.") ? (e.state === "on" ? "someone here" : "clear") : e.state;
+      const col = !r?.connected ? "--muted" : !e?.ok ? "--red" : ["on", "playing"].includes(e.state) ? "--green" : "--muted";
+      return `<span data-now="${esc(entity)}" style="color:var(${col})">${esc(word)}</span>`;
+    }
+    function suSensorRows(list, removeJs) {
+      return list.map(e => `<div class="se-row"><div><strong>${esc(entName(e))}</strong><small>${esc(e)}</small></div>${suNow(e)}
+        <button class="btn" aria-label="Remove ${esc(entName(e))}" onclick="${removeJs(e)}">✕</button></div>`).join("");
+    }
+    function suLightHtml() {
+      const L = SU.readRoom === ROOM ? SU.read?.light : null;
+      if (!L) return `<div class="muted">Reading…</div>`;
+      if (!SU.read.connected) return `<div class="muted">Not connected to Home Assistant, so there's nothing to read.</div>`;
+      const o = L.outlook, d = L.last_day, p = L.points, lines = [];
+      if (!L.sensor) lines.push("With no light sensor, Lantern goes by the height of the sun.");
+      else if (!L.ok) lines.push(`<span style="color:var(--gold)">${esc(L.sensor.name)} isn't reporting, so Lantern is going by the sun for now.</span>`);
+      else if (L.daylight != null && L.lux - L.daylight >= 1) lines.push(L.daylight < 1 ? "None of that is daylight: it's all from your lamps." : `${fmtLux(L.daylight)} of that is daylight. The rest is your lamps.`);
+      if (o?.needs_light_from) lines.push(`Bright enough until about <strong>${o.needs_light_from}</strong>${o.sky === "as now" ? ", if the sky stays like this" : ""}.`);
+      if (o?.bright_from) lines.push(`Bright enough from about <strong>${o.bright_from}</strong>${o.sky === "as now" ? ", if the sky stays like this" : " on a typical day"}.`);
+      if (d?.high != null) lines.push(`Last ${d.hours >= 23.5 ? "24 hours" : `${Math.max(1, Math.round(d.hours))} h on record`}: ${d.low != null && d.low !== d.high ? `${fmtLux(d.low)} to ` : d.low == null ? "up to " : ""}${fmtLux(d.high)}${d.high_from === "your sensor" ? " (highest from your own sensor)" : ""}.`);
+      if (L.sensor && !o) lines.push(`Once it has seen enough daytime history, Lantern can say when you'll next need light.`);
+      const url = `rooms.${ROOM}`;
+      return `<div class="kpi">${esc(liWord(L.word))}${L.ok ? ` <span class="muted">${fmtLux(L.lux)}</span>` : ""}</div>
+        ${lines.map(x => `<div class="muted" style="margin-top:4px;">${x}</div>`).join("")}
+        ${L.suggest ? `<div class="in-ask" style="margin-top:10px;">In ${L.seen.days} days this sensor never read more than ${fmtLux(L.seen.brightest)} of daylight, so ${fmtLux(p.bright_lux)} would never count as bright enough and lights would stay on all day.
+          <div style="margin-top:8px;"><button class="btn primary" onclick="suPoints(${L.suggest.dark_lux}, ${L.suggest.bright_lux})">Use ${fmtLux(L.suggest.bright_lux)} here</button></div></div>` : ""}
+        ${p ? `<details style="margin-top:8px;"><summary class="muted" style="cursor:pointer;">Dark at ${fmtLux(p.dark_lux)}, bright enough at ${fmtLux(p.bright_lux)}${p.own ? " (this room only)" : ""}</summary>
+          <div class="su-chips" style="margin-top:8px;"><label class="inline">Dark at <input id="liDark" type="number" min="0.1" step="any" style="width:80px" value="${p.dark_lux}"/> lx</label>
+            <label class="inline">Bright enough at <input id="liBright" type="number" min="0.2" step="any" style="width:80px" value="${p.bright_lux}"/> lx</label>
+            <button class="btn" onclick="suPoints(+document.getElementById('liDark').value, +document.getElementById('liBright').value)">Save</button>
+            ${p.own ? `<button class="btn" onclick="suPoints()">Same as the house</button>` : ""}</div></details>` : ""}`;
+    }
+    async function suPoints(dark, bright) {
+      const at = `rooms.${ROOM}.`, m = document.getElementById("suMsg");
+      const res = await fetch("./api/house/model", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(
+        dark === undefined ? { reset_paths: [at + "dark_lux", at + "bright_lux"] } : { patch: { rooms: { [ROOM]: { dark_lux: dark, bright_lux: bright } } } }) });
+      const out = await res.json().catch(() => ({}));
+      m.textContent = res.ok ? "Saved." : `Not changed: ${(out.detail?.errors || [out.detail]).join("; ")}`;
+      m.style.color = res.ok ? "" : "var(--red)";
+      if (res.ok) suReadings();
+    }
+    function suSensors(raw) {
+      const pres = (raw.presence || {}).sensors || [], zones = (raw.presence || {}).zones || {}, media = raw.media_sensors || [];
       const used = [...pres, ...Object.values(zones).flatMap(z => z.presence || [])];
-      const adder = (js) => `<select onchange="${js};this.value=''">${entityOptions("presence", used).replace("add…", "+ add a sensor…")}</select>`;
-      let out = `<div class="muted">Echo watches who is where. Your general radar goes on the room; zone sensors go on their zone.</div>
-        <div class="su-scope"><div><strong>Room (general)</strong></div><div>
-          ${suChips(pres, e => `suRoomPres(${q(pres.filter(x => x !== e))})`)} ${adder("suRoomPresAdd(this.value)")}
-          <div class="std-ctl" style="margin-top:6px;">
-            <label><span class="t">Clear after</span><input type="number" min="0" max="3600" step="30" style="width:90px" value="${(raw.presence || {}).clear_delay_seconds ?? 180}" onchange="suDo(sReq('./api/house/rooms/${ROOM}', {clear_delay_seconds: +this.value}, 'PATCH'))"/> s</label>
-            <label><span class="t">TV / media</span><span>${suChips(raw.media_sensors || [], e => `suMedia(${q((raw.media_sensors || []).filter(x => x !== e))})`)}
-              <select onchange="suMediaAdd(this.value);this.value=''">${entityOptions("media", raw.media_sensors || []).replace("add…", "+ add a device…")}</select></span></label>
-          </div></div></div>`;
-      Object.entries(zones).forEach(([z, zr]) => {
-        const zp = zr.presence || [];
-        out += `<div class="su-scope"><div><strong>${esc(z)}</strong></div><div>
-          ${suChips(zp, e => `suZonePres('${esc(z)}', ${q(zp.filter(x => x !== e))})`)} ${adder(`suZonePresAdd('${esc(z)}', this.value)`)}
-          <div class="std-ctl" style="margin-top:6px;"><label><span class="t">Mode</span><select onchange="suDo(sReq('./api/house/rooms/${ROOM}/zones/${esc(z)}', {mode: this.value}, 'PATCH'))">${["join", "own"].map(m => `<option ${m === (zr.mode || "join") ? "selected" : ""}>${m}</option>`).join("")}</select></label></div>
-        </div></div>`;
-      });
-      return out;
+      const adder = (js, label) => `<select aria-label="${label}" onchange="${js};this.value=''">${entityOptions("presence", used).replace("add…", "+ Add a sensor")}</select>`;
+      const lux = SX.ents?.lux || [], opt = (x, cur) => `<option value="${esc(x.entity_id)}" ${x.entity_id === cur ? "selected" : ""}>${esc(x.name)}</option>`;
+      const main = lux.filter(x => !x.summary || x.entity_id === raw.lux_sensor), peaks = lux.filter(x => x.summary === "peak" || x.entity_id === raw.lux_peak_sensor);
+      const gone = (cur, list) => cur && !list.some(x => x.entity_id === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)} (not found)</option>` : "";
+      const patch = (k) => `suDo(sReq('./api/house/rooms/${ROOM}', {${k}: this.value}, 'PATCH'))`;
+      setTimeout(suReadings);
+      return `<div class="su-scope"><div><strong>How bright it is</strong><div class="muted">One light sensor. Lantern works out the rest.</div></div><div>
+          <select aria-label="Light sensor" onchange="${patch("lux_sensor")}"><option value="">None: go by the sun</option>${gone(raw.lux_sensor, main)}${main.map(x => opt(x, raw.lux_sensor)).join("")}</select>
+          <div id="suLight" style="margin-top:10px;">${suLightHtml()}</div>
+          ${peaks.length || raw.lux_peak_sensor ? `<label style="margin-top:10px;">Highest in 24 hours
+            <select onchange="${patch("lux_peak_sensor")}"><option value="">Work it out from the sensor above</option>${gone(raw.lux_peak_sensor, peaks)}${peaks.map(x => opt(x, raw.lux_peak_sensor)).join("")}</select></label>` : ""}</div></div>
+        <div class="su-scope"><div><strong>Who's here</strong><div class="muted">Any of these means someone is in the room.</div></div><div>
+          ${suSensorRows(pres, e => `suRoomPres(${q(pres.filter(x => x !== e))})`)}${adder("suRoomPresAdd(this.value)", "Add a sensor to the room")}
+          <label class="inline" style="margin-top:8px;">Counts as empty after <input type="number" min="0" max="60" step="0.5" style="width:70px" value="${((raw.presence || {}).clear_delay_seconds ?? 180) / 60}" onchange="suDo(sReq('./api/house/rooms/${ROOM}', {clear_delay_seconds: Math.round(this.value * 60)}, 'PATCH'))"/> min</label></div></div>
+        ${Object.entries(zones).map(([z, zr]) => { const zp = zr.presence || []; return `<div class="su-scope"><div><strong>${esc(z)}</strong><div class="muted">A part of the room</div></div><div>
+          ${suSensorRows(zp, e => `suZonePres('${esc(z)}', ${q(zp.filter(x => x !== e))})`)}${adder(`suZonePresAdd('${esc(z)}', this.value)`, `Add a sensor to ${esc(z)}`)}
+          <label class="inline" style="margin-top:8px;">Its lights come on <select onchange="suDo(sReq('./api/house/rooms/${ROOM}/zones/${esc(z)}', {mode: this.value}, 'PATCH'))">${[["join", "with the room"], ["own", "only when someone's right there"]].map(([m, l]) => `<option value="${m}" ${m === (zr.mode || "join") ? "selected" : ""}>${l}</option>`).join("")}</select></label></div></div>`; }).join("")}
+        <div class="su-scope"><div><strong>TV and media</strong><div class="muted">Used by intentions such as Film.</div></div><div>
+          ${suSensorRows(media, e => `suMedia(${q(media.filter(x => x !== e))})`)}<select aria-label="Add a media player" onchange="suMediaAdd(this.value);this.value=''">${entityOptions("media", media).replace("add…", "+ Add a TV or player")}</select></div></div>`;
     }
 
-    // Luxie: one lux sensor per scope
-    function suLuxie(raw) {
-      let out = `<div class="muted">Luxie owns light levels: which sensor says how bright it is. A zone with none uses the room's.</div>
-        <div class="su-scope"><div><strong>Room (general)</strong></div><div><select onchange="suDo(sReq('./api/house/rooms/${ROOM}', {lux_sensor: this.value}, 'PATCH'))">${suPick("lux", raw.lux_sensor)}</select></div></div>`;
-      Object.entries((raw.presence || {}).zones || {}).forEach(([z, zr]) => {
-        out += `<div class="su-scope"><div><strong>${esc(z)}</strong></div><div><select onchange="suDo(sReq('./api/house/rooms/${ROOM}/zones/${esc(z)}', {lux_sensor: this.value}, 'PATCH'))">${suPick("lux", zr.lux_sensor, "— same as room —")}</select></div></div>`;
-      });
-      return out;
-    }
-
-    // Flint: light groups per scope
-    function suFlint(raw) {
+    // Lights: which ones, and which part of the room each belongs to
+    function suLights(raw) {
       const bulbs = raw.bulbs || {};
       const scopes = suScopes(raw);
       const owner = {};
       scopes.forEach(([k, , zr]) => (zr?.lights || []).forEach(l => owner[l] = k));
       const taken = new Set(Object.values(bulbs).flat());
       const free = (SX.ents?.lights || []).filter(x => !taken.has(x.entity_id) && !x.room);
-      let out = `<div class="muted">Flint drives the lights. Each light group is owned by the room or one zone. Tick groups to merge bulbs that always act as one.</div>
+      let out = `<div class="muted">Tick two or more to merge bulbs that should always act as one.</div>
         <div style="margin:6px 0;"><button class="btn" ${SX.sel.size < 2 ? "disabled" : ""} onclick="suMerge()">Merge selected${SX.sel.size ? ` (${SX.sel.size})` : ""}</button></div>`;
       scopes.forEach(([k, label]) => {
         const mine = Object.keys(bulbs).filter(g => (owner[g] || "room") === k);
@@ -2585,68 +2401,6 @@
       suDo(sReq(`./api/house/rooms/${ROOM}/lights/merge`, { groups, name }), `Merged into ${name}.`);
     }
 
-
-    // ---------------------------------------------------------------- SENSORS: breakdown + lux profiles
-    const SN = { kind: "lux", data: null, open: null };
-    const SN_KINDS = [["lux", "Lux sensors"], ["presence", "Presence"], ["media", "Media"], ["lights", "Lights"]];
-    async function loadSensors() {
-      SN.data = await fetch("./api/house/sensors").then(r => r.json());
-      renderSensors();
-    }
-    function snFmt(v, d = 0) { return v == null ? "—" : (+v).toFixed(d); }
-    function renderSensors() {
-      const d = SN.data;
-      if (!d) return;
-      const count = (k) => d.items.filter(i => (i.kind === "light" ? "lights" : i.kind) === k).length;
-      document.getElementById("snSummary").textContent = d.connected ? `${d.items.length} entities` : "Home Assistant not connected";
-      document.getElementById("snTabs").innerHTML = SN_KINDS.map(([k, l]) => `<button class="${SN.kind === k ? "active" : ""}" onclick="SN.kind='${k}';renderSensors()">${l} (${count(k)})</button>`).join("");
-      const rows = d.items.filter(i => (i.kind === "light" ? "lights" : i.kind) === SN.kind);
-      if (!rows.length) { document.getElementById("snBody").innerHTML = `<div class="muted">None found.</div>`; return; }
-      document.getElementById("snBody").innerHTML = rows.map(snRow).join("");
-    }
-    function snWhere(i) {
-      const chips = i.attached.map(w => `<span class="std-chip">${esc(w)}</span>`).join(" ") || `<span class="muted">not attached</span>`;
-      const home = i.attached.includes("home");
-      return `${chips} <button class="btn" onclick="snHome('${esc(i.entity_id)}', ${home ? "false" : "true"})">${home ? "Detach from home" : "Attach to home"}</button>`;
-    }
-    function snRow(i) {
-      const head = `<div class="row"><div><strong>${esc(i.name)}</strong> <code class="muted">${esc(i.entity_id)}</code></div><span class="muted">${esc(String(i.state))}${i.unit ? " " + esc(i.unit) : ""}</span></div>
-        <div style="margin:4px 0;">${snWhere(i)}</div>`;
-      if (i.kind !== "lux") return `<div class="su-grp">${head}</div>`;
-      const pr = i.profile, live = i.live || {};
-      const cur = pr ? pr.preset : "";
-      const liveTxt = live.valid === false ? `<span style="color:var(--red)">${esc(live.why || "invalid")}</span>`
-        : `raw ${snFmt(live.raw, 1)} lx → <strong>${snFmt(live.lux, 1)} lx</strong> → <strong>${snFmt(live.relative)}% relative brightness</strong>`;
-      const f = (k, label) => `<label><span class="t">${label}</span><input type="number" step="any" style="width:100px" value="${pr ? pr[k] : ""}" onchange="snSave('${esc(i.entity_id)}', {${k}: +this.value})"/></label>`;
-      return `<div class="su-grp">${head}
-        <div class="std-ctl"><label><span class="t">Profile</span><select onchange="snPreset('${esc(i.entity_id)}', this.value)">
-          <option value="" ${cur ? "" : "selected"}>— no profile (raw) —</option>
-          ${Object.entries(SN.data.presets).map(([k, v]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></label></div>
-        <div class="muted" style="margin:4px 0;">${liveTxt}</div>
-        ${pr ? `<details><summary class="muted">Tune the maths</summary><div class="std-ctl" style="margin-top:6px;">
-          ${f("floor_lux", "Sensor floor (lx)")}${f("scale", "Scale ×")}${f("smooth_seconds", "Smooth (s)")}
-          ${f("dark_lux", "0% at (lx)")}${f("bright_lux", "100% at (lx)")}${f("min_valid", "Valid from (lx)")}${f("max_valid", "Valid to (lx)")}</div></details>` : ""}
-      </div>`;
-    }
-    async function snDo(promise, msg) {
-      const out = await promise;
-      const m = document.getElementById("snMsg");
-      if (out.error) { m.innerHTML = `<span style="color:var(--red)">Not changed: ${esc(out.error)}</span>`; return; }
-      m.textContent = msg || "Saved.";
-      await loadSensors();
-    }
-    function snPreset(entity, preset) {
-      if (!preset) return snDo(sReq(`./api/house/sensors/${encodeURIComponent(entity)}/profile`, null, "DELETE"), "Profile removed.");
-      snDo(sReq(`./api/house/sensors/${encodeURIComponent(entity)}/profile`, { preset }, "PUT"), "Profile set.");
-    }
-    function snSave(entity, fields) {
-      const i = SN.data.items.find(x => x.entity_id === entity);
-      snDo(sReq(`./api/house/sensors/${encodeURIComponent(entity)}/profile`, { ...i.profile, ...fields }, "PUT"), "Saved.");
-    }
-    function snHome(entity, attach) {
-      snDo(attach ? sReq("./api/house/home/entities", { entity }) : sReq(`./api/house/home/entities/${encodeURIComponent(entity)}`, null, "DELETE"),
-           attach ? "Attached to the home." : "Detached from the home.");
-    }
 
     initRooms().then(loadOverview);
   </script>

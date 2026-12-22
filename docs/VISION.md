@@ -1,6 +1,5 @@
 # 🏮 Lantern · vision and where we actually are
 
-Three parts: **Echo** (the data) remembers, **Luxie** (the learner) finds what goes together, **Flint** (the engine) lights.
 
 ## The vision (one sentence)
 
@@ -14,7 +13,23 @@ controlling each light. Learned from your house, never a black box.
 presence (room / zone)  ×  darkness (lux, or the sun)  →  general curve  →  each light's settings  →  HA
 ```
 
-That loop is the product. Data, learning and the cat exist to tune it and to show *why*.
+That loop is the product. Data and learning exist to tune it and to show *why*.
+
+## Design rules
+
+New work has to pass all of these. If it can't, it waits.
+
+1. **One name.** It's Lantern. Pages are named after what they do; parts of the code don't get brand names.
+2. **Every setting does something.** Nothing is shown, saved or asked for until the lights or charts use it.
+3. **Pick once, work out the rest.** One light sensor per room gives daylight, highs, lows, words and the outlook.
+   Use a sensor you already have when it's better, and fall back when it drops out.
+4. **One set of facts.** Raw sensors are cleaned in one place (`readings.py`), and the engine, pages and learning share
+   the same answer.
+5. **One page, one question.** Home: what's happening? Charts: what happened? Setup: what belongs where? Tune: how much
+   light? Everything else is under More.
+6. **Suggest, never silently change.** Say why, let the person decide, and remember a no.
+7. **Say when you don't know.** A missing or broken sensor is named, never replaced with a made-up number.
+8. **Light only.** Heating, fans and network devices can wait until this is finished.
 
 ## Phases
 
@@ -24,7 +39,7 @@ That loop is the product. Data, learning and the cat exist to tune it and to sho
 | **1 · Data** *(we are here)* | Trustworthy record of what the house did, plus the core loop running in **dry run** so you can compare "would do" against reality | A week of real history imported; the timeline shows presence, lux and real light levels; the dry-run trace looks right |
 | **2 · Presence** | Room/zone presence you can trust (clear delays, zone ownership, signals) | Presence on the timeline matches what you remember |
 | **3 · Lighting** | Dry run off: the core loop drives the bulbs | A week with no "why did it do that?" |
-| **4 · Learning** | States, intents, device links, custom events, seasonal tuning feed back into the curve | Suggestions you accept, never silent changes |
+| **4 · Learning** | States, intentions and seasonal tuning feed back into the curve | Suggestions you accept, never silent changes |
 
 ## Inventory (audit of v0.6.0, cut in v0.7.0)
 
@@ -35,9 +50,9 @@ That loop is the product. Data, learning and the cat exist to tune it and to sho
 | HA bridge (connect, send-on-change, own-change detection, dry run) | The only way anything reaches a bulb |
 | Rooms + zones config, room/zone presence with clear delay | Phase 0/2 foundation |
 | **Standard engine**: general curve × presence, zone-owned lights, per-light settings, trace | The core loop |
-| Luxie page: curve, room › zones › lights, grid, "why, right now" | The control surface for the core loop |
+| Tune page: curve, room › zones › lights, grid, "why, right now" | The control surface for the core loop |
 | History import + live capture + 5-minute grid | Phase 1 itself |
-| Data Lab timeline, coverage, light heatmap, sleep/wake times | How you *see* Phase 1 data |
+| Data page: timeline, coverage, light heatmap, sleep/wake times | How you *see* Phase 1 data |
 | Retention + storage card | Keeps the database from bloating |
 | Contested lights (who else touched a light) | Finds the "group warfare" you wanted gone |
 | HA areas vs rooms | Phase 0 |
@@ -62,20 +77,24 @@ That loop is the product. Data, learning and the cat exist to tune it and to sho
 
 | Piece | Why park it |
 |---|---|
-| Four overlapping "state" systems: presence patterns, intent model + labels + layering, discovered states + switchboard pins | Useful later; right now it's four answers to one question |
+| Four overlapping "state" systems: presence patterns, intent model + labels + layering, discovered states + pattern pins | Useful later; right now it's four answers to one question |
 | Yearly sun model + seasonal lift | Real maths; off by default; tuning belongs in Phase 3/4 |
 | Legacy rules engine, overlays YAML studio, rule add/remove | Kept as the fallback engine; editing UI hidden |
 
-## Shape after the cut (v0.7.0)
+## Pages (v0.13.0)
 
-| Tab | Holds |
+| Page | Holds |
 |---|---|
-| **Home** | Connection (honest when offline), rooms, HA areas vs rooms, contested lights |
-| **Luxie** | The core loop: general curve, room › zones › lights, the grid, "why, right now"; learned patterns in a drawer |
-| **Data** | Right now (live presence/zones/signals), coverage, **what goes together**, timeline, heatmap, sleep/wake, year, network devices, storage |
-| **Logs** | The audit log |
+| **Home** | Rooms, what you're doing in each, adding a room, lights changed by something else |
+| **Charts** | Day, week and year, planned against actual |
+| **Setup** | Room, sensors (with live readings), lights, intentions |
+| **Tune** | The curve, "why, right now", lamps and daylight, each light, your day, the year |
+| **More** | Data (coverage, timeline, storage), Patterns (what goes together), Log |
 
-Database: 21 tables → 11. API: dead endpoints removed. Every number on screen comes from Home Assistant or your
+Cut in v0.13.0, because nothing used them: OPNsense and network devices, sensor profiles, entities attached to "home",
+activities (intentions replaced them) and a light sensor per zone.
+
+API: dead endpoints removed. Every number on screen comes from Home Assistant or your
 history; offline, the screens say so.
 
 ## Charts (built)

@@ -1,7 +1,7 @@
 name: Lantern
-version: "0.12.1"
+version: "0.13.0"
 slug: lantern
-description: Lights that follow presence and darkness, learned from your house. Echo remembers, Luxie learns, Flint lights.
+description: Lights that follow presence and darkness, learned from your house.
 url: https://github.com/Badn1nja/luxador
 arch:
   - amd64
@@ -20,17 +20,9 @@ map:
 options:
   dry_run: true
   tick_seconds: 5
-  opnsense_url: ""
-  opnsense_api_key: ""
-  opnsense_api_secret: ""
-  opnsense_verify_ssl: true
 schema:
   dry_run: bool
   tick_seconds: int(1,60)
-  opnsense_url: str?
-  opnsense_api_key: str?
-  opnsense_api_secret: password?
-  opnsense_verify_ssl: bool
 ports:
   8099/tcp: null
 ports_description:

@@ -12,8 +12,8 @@ from typing import Any
 def _utc_iso(dt: datetime | None = None) -> str:
     dt = dt or datetime.now(timezone.utc)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.isoformat()
+        dt = dt.astimezone()  # the engine runs on the house's clock; stored times are always UTC
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 class EchoStore:
@@ -44,6 +44,10 @@ class EchoStore:
             DROP TABLE IF EXISTS pattern_labels;
             DROP TABLE IF EXISTS light_samples;
             DROP TABLE IF EXISTS intent_labels;
+            -- Removed in v0.13 (network devices, and the minute grid only they used)
+            DROP TABLE IF EXISTS net_minutes;
+            DROP TABLE IF EXISTS learned_signals;
+            DROP TABLE IF EXISTS presence_minutes;
 
 
 
@@ -64,7 +68,7 @@ class EchoStore:
 
 
 
-            -- Presence 'truth' tables: only fed from live HA/OPNsense, never from the sandbox
+            -- Presence 'truth' tables: only fed from live HA, never from the sandbox
             CREATE TABLE IF NOT EXISTS signal_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
@@ -94,22 +98,6 @@ class EchoStore:
             CREATE INDEX IF NOT EXISTS idx_fw_entity_ts ON foreign_writes(entity_id, ts);
 
 
-            -- Minute grid for correlation: was each zone (or 'room') occupied this minute?
-            CREATE TABLE IF NOT EXISTS presence_minutes (
-                minute TEXT NOT NULL,
-                room TEXT NOT NULL,
-                zone TEXT NOT NULL,
-                occupied INTEGER NOT NULL,
-                PRIMARY KEY (minute, room, zone)
-            );
-            -- Peak traffic per LAN host per minute (only hosts above a chatter floor are stored)
-            CREATE TABLE IF NOT EXISTS net_minutes (
-                minute TEXT NOT NULL,
-                host TEXT NOT NULL,
-                hostname TEXT,
-                kbps REAL NOT NULL,
-                PRIMARY KEY (minute, host)
-            );
             -- Phase 1 traceback: raw HA state history (imported from the recorder, then captured live)
             CREATE TABLE IF NOT EXISTS ha_history (
                 entity_id TEXT NOT NULL,
@@ -219,17 +207,6 @@ class EchoStore:
                 PRIMARY KEY (room, kind)
             );
 
-            -- Device <-> zone links you accepted (or rejected) from the learned proposals
-            CREATE TABLE IF NOT EXISTS learned_signals (
-                room TEXT NOT NULL,
-                host TEXT NOT NULL,
-                zone TEXT,
-                name TEXT,
-                active_kbps REAL,
-                status TEXT NOT NULL,  -- accepted | ignored
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (room, host)
-            );
             """
         )
         self._conn.commit()
@@ -486,6 +463,11 @@ class EchoStore:
         rows = self._conn.execute("SELECT data_json FROM slots WHERE room = ? ORDER BY slot", (room,)).fetchall()
         return [json.loads(r[0]) for r in rows]
 
+    def slots_stamp(self, room: str) -> tuple[int, str]:
+        """Changes whenever the room's 5-minute history does: a cheap key for anything worked out from it."""
+        n, last = self._conn.execute("SELECT COUNT(*), MAX(slot) FROM slots WHERE room = ?", (room,)).fetchone()
+        return n, last or ""
+
     def archive_slots(self, room: str, slots: list[dict[str, Any]]) -> None:
         self._conn.executemany(
             "INSERT OR REPLACE INTO slot_archive (room, slot, data_json) VALUES (?, ?, ?)",
@@ -527,119 +509,6 @@ class EchoStore:
         r = self._conn.execute("SELECT built_at, data_json FROM model_cache WHERE room = ? AND kind = ?",
                                (room, kind)).fetchone()
         return (r[0], r[1]) if r else None
-
-    # ------------------------------------------------------------------ device <-> zone learning
-
-    def record_presence_minute(self, minute: str, room: str, zone_occupancy: dict[str, bool]) -> None:
-        self._conn.executemany(
-            """INSERT INTO presence_minutes (minute, room, zone, occupied) VALUES (?, ?, ?, ?)
-               ON CONFLICT(minute, room, zone) DO UPDATE SET occupied = MAX(occupied, excluded.occupied)""",
-            [(minute, room, z, 1 if occ else 0) for z, occ in zone_occupancy.items()],
-        )
-        self._conn.commit()
-
-    def record_net_minute(self, minute: str, hosts: dict[str, tuple[str, float]]) -> None:
-        """hosts: host_key(mac) -> (hostname, peak kbps this minute)."""
-        self._conn.executemany(
-            """INSERT INTO net_minutes (minute, host, hostname, kbps) VALUES (?, ?, ?, ?)
-               ON CONFLICT(minute, host) DO UPDATE SET kbps = MAX(kbps, excluded.kbps)""",
-            [(minute, h, name, round(k, 1)) for h, (name, k) in hosts.items()],
-        )
-        self._conn.commit()
-
-    def prune_minutes(self, keep_days: int = 30) -> None:
-        cutoff = (datetime.now() - timedelta(days=keep_days)).strftime("%Y-%m-%dT%H:%M")
-        self._conn.execute("DELETE FROM presence_minutes WHERE minute < ?", (cutoff,))
-        self._conn.execute("DELETE FROM net_minutes WHERE minute < ?", (cutoff,))
-        self._conn.commit()
-
-    def set_learned_signal(self, room: str, host: str, status: str, zone: str | None = None,
-                           name: str | None = None, active_kbps: float | None = None) -> None:
-        if status == "clear":
-            self._conn.execute("DELETE FROM learned_signals WHERE room = ? AND host = ?", (room, host))
-        else:
-            self._conn.execute(
-                """INSERT INTO learned_signals (room, host, zone, name, active_kbps, status, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(room, host) DO UPDATE SET zone = excluded.zone, name = excluded.name,
-                     active_kbps = excluded.active_kbps, status = excluded.status, updated_at = excluded.updated_at""",
-                (room, host, zone, name, active_kbps, status, _utc_iso()),
-            )
-        self._conn.commit()
-
-    def get_learned_signals(self, room: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute("SELECT * FROM learned_signals WHERE room = ?", (room,)).fetchall()
-        return [dict(r) for r in rows]
-
-    def net_zone_associations(
-        self, room: str, days: int = 7, active_kbps: float = 20.0, min_minutes: int = 60,
-    ) -> dict[str, Any]:
-        """Which LAN devices move with which zones.
-
-        Only minutes where presence was being recorded count. For each host 'active' = peak >= active_kbps.
-          p_life  = share of its active minutes where the room had someone in it
-          p_zone  = share of its active minutes where a given zone was occupied
-          lift    = p_zone / how often that zone is occupied at all
-        A device busy while nobody is home (p_life < 0.85) is *background* (NAS, TV updates, cameras): it says
-        nothing about people, so it's never proposed. Garbage in, garbage out.
-        """
-        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
-        pres: dict[str, dict[str, bool]] = {}
-        for r in self._conn.execute(
-            "SELECT minute, zone, occupied FROM presence_minutes WHERE room = ? AND minute >= ?", (room, cutoff)
-        ).fetchall():
-            pres.setdefault(r["minute"], {})[r["zone"]] = bool(r["occupied"])
-        total_minutes = len(pres)
-        zones = sorted({z for m in pres.values() for z in m if z != "room"})
-        base = {z: sum(1 for m in pres.values() if m.get(z)) / total_minutes for z in zones} if total_minutes else {}
-
-        hosts: dict[str, dict[str, Any]] = {}
-        for r in self._conn.execute(
-            "SELECT minute, host, hostname, kbps FROM net_minutes WHERE minute >= ? AND kbps >= ?", (cutoff, active_kbps)
-        ).fetchall():
-            if r["minute"] not in pres:
-                continue
-            h = hosts.setdefault(r["host"], {"hostname": r["hostname"] or "", "minutes": [], "kbps": []})
-            h["minutes"].append(r["minute"])
-            h["kbps"].append(float(r["kbps"]))
-
-        decided = {s["host"]: s for s in self.get_learned_signals(room)}
-        out = []
-        for host, h in hosts.items():
-            n = len(h["minutes"])
-            if n == 0:
-                continue
-            life = sum(1 for m in h["minutes"] if pres[m].get("room") or any(pres[m].get(z) for z in zones)) / n
-            per_zone = []
-            for z in zones:
-                pz = sum(1 for m in h["minutes"] if pres[m].get(z)) / n
-                lift = pz / base[z] if base.get(z) else 0.0
-                per_zone.append({"zone": z, "p_zone": round(pz, 2), "lift": round(lift, 2)})
-            best = max(per_zone, key=lambda x: (x["p_zone"] * min(x["lift"], 5)), default=None)
-            if life < 0.85:
-                kind = "background"
-            elif best and best["p_zone"] >= 0.7 and best["lift"] >= 1.5:
-                kind = "zone"
-            else:
-                kind = "room"
-            kb = sorted(h["kbps"])
-            d = decided.get(host)
-            out.append({
-                "host": host,
-                "hostname": h["hostname"],
-                "active_minutes": n,
-                "enough_data": n >= min_minutes,
-                "p_life": round(life, 2),
-                "kind": kind,
-                "best_zone": best["zone"] if best and kind == "zone" else None,
-                "zones": per_zone,
-                "median_kbps": round(kb[len(kb) // 2], 1),
-                "status": d["status"] if d else None,
-                "linked_zone": d["zone"] if d else None,
-                "propose": kind == "zone" and n >= min_minutes and d is None,
-            })
-        out.sort(key=lambda x: (-int(x["propose"]), x["kind"] != "zone", -x["active_minutes"]))
-        return {"days": days, "presence_minutes": total_minutes, "zone_base_rates": base, "devices": out}
 
     def signal_health(self, room: str, hours: float = 24.0) -> dict[str, dict[str, Any]]:
         """Flag signals that would poison learning: flapping, or unavailable much of the time."""

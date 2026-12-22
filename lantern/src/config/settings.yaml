@@ -11,11 +11,11 @@ presence_settle_seconds: 45   # a presence pattern must hold this long before it
 outdoor_lux_sensor: ""        # e.g. sensor.garden_illuminance (optional; sun elevation is used either way)
 sun_entity: sun.sun
 time_zone: ""                 # blank = Home Assistant's own time zone
-max_states: 28                # most states Luxie may discover from your data (fewer if the data does not support them)
+max_states: 28                # most states Lantern may discover from your data (fewer if the data does not support them)
 latitude: ""                  # blank = Home Assistant's home location (used for the yearly sun model)
 longitude: ""
 
-# The general curve (docs/STANDARD.md §2): how much light a level of darkness needs. Tunable live in Luxie.
+# The general curve (docs/STANDARD.md §2): how much light a level of darkness needs. Tunable live on the Tune page.
 curve:
   dark_lux: 15                # indoor daylight at/below this = fully dark
   bright_lux: 250             # at/above this the room needs no light
@@ -39,16 +39,5 @@ seasonal:
   day_start: "07:00"          # winter lift applies between these times
   day_end: "20:00"
 
-detail_days: 90              # the window Luxie learns from: raw HA history + the 5-min grid, rebuilt hourly
+detail_days: 90              # the window Lantern learns from: raw HA history + the 5-min grid, rebuilt hourly
 history_days: 730            # how long the 5-min grid itself is kept (older slots are archived whole, not averaged)
-
-# OPNsense network signals (laptop online / actively moving data). API key needs
-# 'Diagnostics: ARP Table' + 'Reporting: Traffic' privileges. Prefer env vars for the secret:
-# LANTERN_OPNSENSE_URL / LANTERN_OPNSENSE_KEY / LANTERN_OPNSENSE_SECRET
-opnsense:
-  url: ""                 # e.g. https://192.168.1.1
-  api_key: ""
-  api_secret: ""
-  verify_ssl: true        # set false only if OPNsense uses its self-signed cert
-  interface: lan
-  poll_seconds: 15

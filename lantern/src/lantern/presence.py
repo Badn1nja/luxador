@@ -13,21 +13,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any
 
 from .models import RoomConfig, SignalSpec
 
 ROOM_SCOPE = "room"
 _ACTIVE_WORDS = {"on", "home", "playing", "open", "true", "detected", "occupied"}
-
-
-class NetLookup(Protocol):
-    """Anything that can answer 'is this LAN host online and how busy is it' (the OPNsense poller)."""
-
-    @property
-    def ready(self) -> bool: ...
-
-    def lookup(self, host: str) -> Any: ...
 
 
 @dataclass
@@ -99,20 +90,8 @@ def _ha_active(raw: Any) -> bool:
     return str(raw).strip().lower() in _ACTIVE_WORDS
 
 
-def read_signal(spec: SignalSpec, scope: str, ha_states: dict[str, dict[str, Any]], net: NetLookup | None) -> SignalReading:
-    """Evaluate one configured signal against HA state cache or the OPNsense host table."""
-    if spec.source == "opnsense":
-        if net is None or not net.ready:
-            return SignalReading(scope, spec.name, "opnsense", False, None, available=False,
-                                 detail="OPNsense not connected")
-        host = net.lookup(spec.host or "")
-        if host is None or not getattr(host, "online", False):
-            return SignalReading(scope, spec.name, "opnsense", False, 0.0, detail="offline / not in ARP")
-        kbps = float(getattr(host, "kbps", 0.0) or 0.0)
-        active = kbps >= spec.active_kbps if spec.active_kbps is not None else True
-        return SignalReading(scope, spec.name, "opnsense", active, round(kbps, 1),
-                             detail=f"online, {kbps:.0f} kbps")
-
+def read_signal(spec: SignalSpec, scope: str, ha_states: dict[str, dict[str, Any]]) -> SignalReading:
+    """Evaluate one configured signal against the HA state cache."""
     st = ha_states.get(spec.entity or "")
     if not st:
         return SignalReading(scope, spec.name, "ha", False, None, available=False, detail="entity not found")
@@ -177,7 +156,6 @@ class PresenceTracker:
         self,
         cfg: RoomConfig,
         ha_states: dict[str, dict[str, Any]],
-        net: NetLookup | None,
         now: datetime,
         zone_overrides: dict[str, bool] | None = None,
         occupied_override: bool | None = None,
@@ -211,9 +189,9 @@ class PresenceTracker:
         )
         occupied = room_raw or room_held
 
-        signals: list[SignalReading] = [read_signal(s, ROOM_SCOPE, ha_states, net) for s in cfg.presence.signals]
+        signals: list[SignalReading] = [read_signal(s, ROOM_SCOPE, ha_states) for s in cfg.presence.signals]
         for zname, zcfg in cfg.presence.zones.items():
-            signals.extend(read_signal(s, zname, ha_states, net) for s in zcfg.signals)
+            signals.extend(read_signal(s, zname, ha_states) for s in zcfg.signals)
 
         # Idle = minutes since any raw presence or signal value last changed (radar holds 'on' while still,
         # so this measures stillness, not absence)

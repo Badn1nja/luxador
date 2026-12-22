@@ -6,20 +6,16 @@
 enough to need them, as bright as the darkness calls for, warm in the evening, off when you leave, and only one
 thing controlling each light. Learned from your house, never a black box.
 
-Three parts, one loop:
-
-| | Part | Does |
-|---|---|---|
-| 📊 | **Echo** · the data | Remembers what the house did: Home Assistant history, live presence and zones, lux and media devices, on a 5-minute grid. |
-| 🐱 | **Luxie** · the learner | Finds what goes together and when ("TV on → sofa, weekdays 20:00–22:00"), and turns it into suggestions. Never changes anything silently. |
-| 🔥 | **Flint** · the engine | presence × darkness → the general curve → each light's settings → Home Assistant. Explains every level it sets. |
+* **Remembers** what the house did: lights, presence, light level and TV, on a 5-minute grid, with who changed what.
+* **Learns** what goes together and what you change by hand, and turns it into suggestions. Never changes anything silently.
+* **Lights** each room: presence × darkness → the curve → each light's settings. It explains every level it sets.
 
 ## Install as a Home Assistant app
 
 1. **Settings › Apps › App store › ⋮ › Repositories**, add `https://github.com/Badn1nja/luxador`.
 2. Install **Lantern**, start it, and open **Lantern** from the sidebar.
-3. It starts in **dry run**: Flint computes and logs, but never touches a bulb until you turn that off.
-   Rooms live in `/addon_configs/<id>_lantern/rooms/` (see the app's Documentation tab).
+3. It starts in **dry run**: Lantern computes and logs, but never touches a bulb until you turn that off.
+4. On **Home**, add a room from one of your Home Assistant areas.
 
 ## How it's built
 
@@ -27,13 +23,13 @@ Three parts, one loop:
 * **[docs/STANDARD.md](docs/STANDARD.md)**: HOUSE › ROOM › ZONE › LIGHT, every setting with its default and range,
   who wins when settings disagree, and the exact pipeline from sensors to a light level. If the code and the
   standard disagree, it's a bug.
-* **[docs/phase1-data.md](docs/phase1-data.md)**: what Echo records, how long it keeps it, and what Luxie computes.
+* **[docs/phase1-data.md](docs/phase1-data.md)**: what is recorded, how long it is kept, and what is worked out from it.
 
 ```
 repository.yaml          # makes this repo a Home Assistant app repository
 lantern/                 # the app (HA builds from this folder)
   config.yaml  Dockerfile  DOCS.md  requirements.txt
-  src/lantern/           # Python package: echo.py (store), together.py + states.py (Luxie), standard.py + resolver.py (Flint)
+  src/lantern/           # Python package: echo.py (history), readings.py (sensors), standard.py + resolver.py (light levels)
   src/web/               # the UI
   src/config/            # example config, copied to the app's config folder on first start
 tests/                   # pytest suite (run from the repo root)

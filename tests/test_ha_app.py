@@ -31,8 +31,6 @@ def test_app_mode_reads_options_and_writes_no_config_files(tmp_path, monkeypatch
     opts.parent.mkdir()
     opts.write_text(json.dumps({
         "dry_run": False, "tick_seconds": 9,
-        "opnsense_url": "https://fw.example", "opnsense_api_key": "k", "opnsense_api_secret": "s",
-        "opnsense_verify_ssl": False,
     }), encoding="utf-8")
     cfg_dir = tmp_path / "config"
     monkeypatch.setattr(lux_main, "IS_HA_APP", True)
@@ -46,4 +44,3 @@ def test_app_mode_reads_options_and_writes_no_config_files(tmp_path, monkeypatch
     s = lux_main._load_settings()
     assert s["dry_run"] is False and s["tick_seconds"] == 9
     assert s["db_path"] == "/data/lantern.db"
-    assert s["opnsense"]["url"] == "https://fw.example" and s["opnsense"]["verify_ssl"] is False

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.0
+
+- **One light sensor per room.** Pick it in Setup › Sensors and Lantern works out the rest: daylight without your lamps,
+  dark / dim / bright / sunny, the 24-hour high and low, and when you'll next need light. A "24h max" sensor you already
+  have can be used as the peak, and is no longer offered as the main sensor.
+- **A room can have its own "dark" and "bright enough" points,** and Lantern suggests them if its sensor never sees much
+  daylight.
+- **Sensors say when they aren't reporting,** in plain words, and Lantern goes by the sun until they're back.
+- **Tidier pages, one name.** Everything is just Lantern now: Home, Charts, Setup and Tune, with Data, Patterns and the
+  Log under More. Sensors and lights are set up in one place instead of two.
+- **Fixed:** the Log mixed local time and UTC, so summer entries could be an hour out.
+- **Removed, because nothing used them:** OPNsense and network devices (their recorded minutes are deleted), sensor
+  profiles, entities attached to "home", activities, and a light sensor per zone. Rooms that listed a network device
+  keep working without it.
+
 ## 0.12.1
 
 - **Adding a room is rebuilt.** Home lists your Home Assistant areas with one Add button each. You check the lights and

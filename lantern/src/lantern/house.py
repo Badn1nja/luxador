@@ -6,11 +6,23 @@ Lantern is configured for. Read-only: it proposes, it never writes config.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .models import RoomConfig
 
 PRESENCE_CLASSES = {"occupancy", "motion", "presence"}
+
+
+_SUMMARY = re.compile(r"(?:^|_)(?:\d+h|min|minimum|max|maximum|peak|mean|avg|average|median)(?=_|$)")
+
+
+def lux_summary(entity_id: str) -> str | None:
+    """'peak' for a "24h max" style sensor, 'other' for a min or average, None for one that reads the light now."""
+    name = entity_id.split(".", 1)[-1].lower()
+    if not _SUMMARY.search(name):
+        return None
+    return "peak" if re.search(r"(?:^|_)(?:max|maximum|peak)(?=_|$)", name) else "other"
 
 
 def classify(entity_id: str, state: dict[str, Any] | None) -> str | None:
@@ -36,7 +48,7 @@ def room_entities(cfg: RoomConfig) -> set[str]:
         ids.update(z.presence)
         ids.update(s.entity for s in z.signals if s.entity)
     ids.update(s.entity for s in cfg.presence.signals if s.entity)
-    ids.update(e for e in (cfg.lux_sensor, *cfg.media_sensors) if e)
+    ids.update(e for e in (cfg.lux_sensor, cfg.lux_peak_sensor, *cfg.media_sensors) if e)
     return ids
 
 
@@ -51,7 +63,7 @@ def area_entities(area_id: str, devices: list[dict[str, Any]], entities: list[di
         if (e.get("area_id") or device_area.get(e.get("device_id"))) != area_id:
             continue
         kind = classify(e["entity_id"], states.get(e["entity_id"]))
-        if kind:
+        if kind and not (kind == "lux" and lux_summary(e["entity_id"])):
             out[kind].append(e["entity_id"])
     return {k: sorted(v) for k, v in out.items()}
 
@@ -72,7 +84,7 @@ def house_overview(
         eid = e["entity_id"]
         area = e.get("area_id") or device_area.get(e.get("device_id"))
         kind = classify(eid, states.get(eid))
-        if area in by_area and kind:
+        if area in by_area and kind and not (kind == "lux" and lux_summary(eid)):
             by_area[area][kind].append(eid)
 
     room_sets = {name: room_entities(cfg) for name, cfg in rooms.items()}

@@ -1,7 +1,6 @@
 """What goes together: a light-weight correlation test over the 5-minute grid.
 
-Every signal becomes yes/no per 5-minute slot (someone home, each zone, TV, each light, dark outside, and the
-busiest network devices). For each signal we report:
+Every signal becomes yes/no per 5-minute slot (someone home, each zone, TV, each light, dark outside). For each signal we report:
 
 * goes_with: other signals that are usually true at the same time, with P(B | A) and lift = P(B | A) / P(B)
   (lift 3 = three times more likely than at a random moment);
@@ -25,8 +24,7 @@ GOES_WITH_MIN_LIFT = 1.3  # ...and that's clearly more than B's normal rate
 USUAL_MIN_SHARE = 0.5     # an hour is "usual" if the signal is on in at least half of that hour's slots
 
 
-def signal_columns(slots: list[dict[str, Any]], net: dict[str, dict[str, float]] | None = None,
-                   net_active_kbps: float = 20.0, max_devices: int = 8) -> dict[str, dict[str, Any]]:
+def signal_columns(slots: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """{key: {"label", "kind", "on": [bool|None per slot]}}. None = unknown for that slot."""
     cols: dict[str, dict[str, Any]] = {}
 
@@ -45,19 +43,6 @@ def signal_columns(slots: list[dict[str, Any]], net: dict[str, dict[str, float]]
     for r in roles:
         col(f"light.{r}", f"{r} on", "light",
             lambda s, r=r: None if (s.get("lights") or {}).get(r) is None else s["lights"][r] > 0)
-
-    if net:
-        # net: {host: {"label": name, "minutes": {"YYYY-MM-DDTHH:MM": kbps}}}; a slot is 'on' if any minute in it was busy
-        busy = sorted(net.items(), key=lambda kv: -sum(1 for v in kv[1]["minutes"].values() if v >= net_active_kbps))
-        for host, info in busy[:max_devices]:
-            mins = info["minutes"]
-
-            def dev(s, mins=mins):
-                t = datetime.fromisoformat(s["slot"])
-                return any(mins.get(t.replace(minute=t.minute + k).strftime("%Y-%m-%dT%H:%M"), 0) >= net_active_kbps
-                           for k in range(5) if t.minute + k < 60)
-
-            col(f"net.{host}", f"{info.get('label') or host} busy", "device", dev)
     return cols
 
 
@@ -104,9 +89,8 @@ def _start_clusters(minutes: list[int], min_n: int = 3) -> list[dict[str, Any]]:
     return out
 
 
-def analyse(slots: list[dict[str, Any]], net: dict[str, dict[str, float]] | None = None,
-            now: datetime | None = None, net_active_kbps: float = 20.0) -> dict[str, Any]:
-    cols = signal_columns(slots, net, net_active_kbps)
+def analyse(slots: list[dict[str, Any]], now: datetime | None = None) -> dict[str, Any]:
+    cols = signal_columns(slots)
     if not slots or not cols:
         return {"signals": [], "slots": len(slots)}
     now = now or datetime.now()
@@ -163,7 +147,7 @@ def analyse(slots: list[dict[str, Any]], net: dict[str, dict[str, float]] | None
             "by_hour": by_hour,
             "now_p": by_hour[now_dt][now.hour],
         })
-    out.sort(key=lambda x: ({"media": 0, "zone": 1, "device": 2, "presence": 3, "light": 4, "sun": 5}[x["kind"]], -x["on_slots"]))
+    out.sort(key=lambda x: ({"media": 0, "zone": 1, "presence": 2, "light": 3, "sun": 4}[x["kind"]], -x["on_slots"]))
     return {"signals": out, "slots": len(slots), "now": {"hour": now.hour, "daytype": now_dt},
             "rules": {"min_support_slots": MIN_SUPPORT, "goes_with_min_p": GOES_WITH_MIN_P,
                       "goes_with_min_lift": GOES_WITH_MIN_LIFT, "usual_min_share": USUAL_MIN_SHARE}}

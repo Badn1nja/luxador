@@ -13,7 +13,7 @@ learned light levels) is built on top of it. Garbage in, garbage out, so every n
 | Live capture | Same entities as history, recorded as they change | From now on | Keeps the grid growing past the recorder purge |
 
 Lights have no long-term statistics, so light-level history only reaches back as far as the recorder keeps.
-To get more, raise `purge_keep_days` in HA before importing. Echo keeps its own copy from then on.
+To get more, raise `purge_keep_days` in HA before importing. Lantern keeps its own copy from then on.
 
 All of it lands in one raw table, `ha_history (entity_id, ts, state, attrs)`, whether imported or live, so
 there is exactly one source of truth.
@@ -61,12 +61,12 @@ Two honest tools, no hidden model:
   (each cluster separately, so a 07:00 and a 17:30 start are never averaged into 12:15), and P(on | this hour,
   this kind of day) as the prediction for *now*.
 * **Learned patterns** (discovered states, below): the same grid grouped into recurring contexts, used under
-  the hood to suggest structure and to carry switchboard pins.
+  the hood to suggest structure and to carry pattern pins.
 
 Removed in v0.7: the separate intent model (naive Bayes), arbitration/`intents.yaml`, user intent labels, and
 Gemini's hardcoded "Relaxing/Working" guesses. Four answers to one question became one.
 
-## What gets graphed (Data Lab tab)
+## What gets graphed (Data page tab)
 
 1. **What goes together** (table, see 1.4).
 1. **Light traceback heatmap:** hour × weekday, median brightness of the brightest role.
@@ -94,8 +94,8 @@ so intent layering still applies. Names you give stick to the state's centre, so
 | Phase | What |
 |---|---|
 | 0 · Structure | HOUSE → ROOM → ZONE. Room picker in the UI; HA areas compared with configured rooms (read-only). **(built)** |
-| 1 · Data | Traceback import, 5-minute grid, rule labels, intent model, discovered states, Data Lab. **(built)** |
-| 2 · Learn presence | Name patterns/states, device↔zone links, label ground truth. **(built, grows with use)** |
+| 1 · Data | Traceback import, 5-minute grid, rule labels, intent model, discovered states, Data page. **(built)** |
+| 2 · Learn presence | Name patterns/states, label ground truth. **(built, grows with use)** |
 | 3 · Learn lighting | Feed the arbitrated intent + each state's per-light behaviour into the resolver, starting from an empty room YAML. |
 | 4 · Custom event log | Your own markers, "trigger" or "suspected" (e.g. *"Fridays ~17:00, people over"*), logged as events with time/day. They join the context strand as features, so they can split or merge discovered states. Same shape as today's time-range labels. |
 | House level | HOUSE → ROOM → ZONE: house-wide states (asleep, away, waking) built from all rooms, which rooms then inherit. Sleep is really a house state, not a lounge state. |
@@ -112,11 +112,10 @@ Measured on a simulated month of live running, one room: the old 5-second tick l
 | Tick log (`raw_events`, now every 5 min) | 7 days |
 | Audit log (`causal_log`, only real moves ≥ 2 %) | 14 days |
 | `light_samples`, `foreign_writes` | 30 days |
-| `presence_minutes`, `net_minutes` | 30 days |
 | `seasonal` (week × hour × daytype sums), `lts_hourly` | forever, about 1 MB per room |
 
 Slots that age out of the detail window are archived whole and folded into `seasonal` exactly once. The database is compacted weekly.
-The Luxie tab has a Storage card with live sizes.
+More › Data has a Storage card with live sizes.
 
 ## The yearly model
 
@@ -132,9 +131,9 @@ so it works from day one and in either hemisphere. Optional **seasonal compensat
 Your own behaviour accumulates in the `seasonal` table alongside it, so the compensation can later be checked
 against (and learned from) what you actually did.
 
-## Luxie · the switchboard
+## Learned patterns
 
-The **🐱 Luxie** tab is a keyboard-first, terminal-style page over the discovered states:
+**More › Patterns** has a keyboard-first, terminal-style page over the discovered states:
 
 | Key | Does |
 |---|---|
@@ -150,8 +149,8 @@ survive every rebuild and retrain. Links are stored now and used by the resolver
 
 ## Locks: tunable, not a black box
 
-* **Seasonal lift** is tunable live in the Data Lab's year card (sliders, saved in the database, over
+* **Seasonal lift** is tunable live on Tune, in the year card (sliders, saved in the database, over
   `settings.yaml`), with the arithmetic for today shown underneath.
 * Every lift setting and every bulb link has a 🔒. A locked value can't be changed (not by a slider, a reset,
-  or any future auto-tuning by Luxie) until it is unlocked. Future inference only proposes changes to
+  or any future auto-tuning) until it is unlocked. Future inference only proposes changes to
   unlocked values and says why.

@@ -134,7 +134,7 @@ def parse_compact_rule(
 
 
 def _parse_signals(raw: Any, where: str) -> list[SignalSpec]:
-    """Signals are a mapping `name: {source, entity|host, ...}` or `name: entity_id` shorthand."""
+    """Signals are a mapping `name: {entity, ...}` or `name: entity_id` shorthand."""
     if not raw:
         return []
     if not isinstance(raw, dict):
@@ -146,12 +146,11 @@ def _parse_signals(raw: Any, where: str) -> list[SignalSpec]:
             continue
         if not isinstance(spec, dict):
             raise ValueError(f"Signal {name!r} in {where} must be an entity id or a mapping")
-        source = str(spec.get("source", "opnsense" if "host" in spec else "ha"))
-        sig = SignalSpec(name=str(name), source=source, **{k: v for k, v in spec.items() if k != "source"})
-        if sig.source == "ha" and not sig.entity:
+        if "host" in spec or spec.get("source") == "opnsense":
+            continue  # network devices went in v0.13; a room that still lists one must keep loading
+        sig = SignalSpec(name=str(name), **{k: v for k, v in spec.items() if k != "source"})
+        if not sig.entity:
             raise ValueError(f"HA signal {name!r} in {where} needs 'entity'")
-        if sig.source == "opnsense" and not sig.host:
-            raise ValueError(f"OPNsense signal {name!r} in {where} needs 'host' (MAC, IP or hostname)")
         out.append(sig)
     return out
 
@@ -189,7 +188,6 @@ def _parse_zone(name: str, raw: Any) -> ZoneConfig:
         lights=[str(x) for x in lights],
         mode=raw.get("mode"),
         idle_pct=float(raw["idle_pct"]) if raw.get("idle_pct") is not None else None,
-        lux_sensor=raw.get("lux_sensor") or None,
     )
 
 
@@ -262,6 +260,7 @@ def room_from_dict(data: dict[str, Any]) -> RoomConfig:
         friendly_name=str(data.get("friendly_name", data["room"])),
         presence=presence,
         lux_sensor=data.get("lux_sensor"),
+        lux_peak_sensor=data.get("lux_peak_sensor") or None,
         media_sensor=(_media_list(data) or [None])[0],
         media_sensors=_media_list(data),
         bedtime_entity=data.get("bedtime_entity", "input_boolean.bedtime_mode"),

@@ -8,7 +8,7 @@ happen. The code is built and tested against this document; if they disagree, th
 | Level | Is | Owns |
 |---|---|---|
 | **House** | the home | the **general curve** (how much light a level of darkness needs), night cap, colour schema, seasonal lift |
-| **Room** | a space with presence sensors and (ideally) a lux sensor | its zones, its lights' settings, room presence |
+| **Room** | a space with presence sensors and (ideally) one light sensor | its zones, its lights' settings, room presence |
 | **Zone** | a part of a room (desk, sofa…), with its own presence sensors | the lights it **owns**; whether it **joins** the room or acts on its **own** |
 | **Light** | a *light group*: one or more HA light entities that always move together | its own settings (offset, scale, soft start…) |
 
@@ -43,14 +43,22 @@ Every setting has a default, a range, and one place it lives.
 With no usable lux sensor, the sun decides: elevation ≥ 10° → 0, ≤ −6° → 1, linear between.
 **Curve:** `d = 0` → off; otherwise `min_pct + (max_pct − min_pct) × d^shape`.
 
-### Room · lux calibration (learned by Flint, applied with **Apply learned**)
+### Room · light sensor
 
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
+| `lux_sensor` | — | a sensor | the one sensor that says how bright the room is. None = the sun decides |
+| `lux_peak_sensor` | — | a sensor | optional: your own "24h max". Used while it reports; otherwise the peak comes from history. Shown only, never used for a light level |
+| `dark_lux` / `bright_lux` | the house's | as in `curve` | this room's own points, for a sensor in a dim or very bright spot. `bright_lux` must be above `dark_lux` |
 | `lux_base` | — | 0–5000 | what the room's indoor sensor reads in the dark with every lamp off (its floor) |
 | `daylight` | — | `A` ≥ 0, `B` 0.1–5 | indoor daylight ≈ A × sin(sun)^B; used to *predict* daylight when the sensor is unavailable |
 
-The room's `lux_sensor` is **indoor** (daylight + lamps). Ambient daylight = reading − `lux_base` − Σ lamp `lux_gain` × level.
+`lux_base` and `daylight` are learned, and only used after **Apply learned**. The room's `lux_sensor` is **indoor** (daylight + lamps). Ambient daylight = reading − `lux_base` − Σ lamp `lux_gain` × level.
+
+**Readings** (`readings.py`, `/api/rooms/<room>/readings`) is the one place raw sensors become facts. Unavailable,
+unknown, negative or non-numeric values are "not reporting". The words follow the engine's darkness, so they match what
+the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`, **sunny** when daylight is also at least
+3 × `bright_lux`.
 
 ### Zone (`zones.<name>`)
 
@@ -64,7 +72,7 @@ The room's `lux_sensor` is **indoor** (daylight + lamps). Ambient daylight = rea
 
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
-| `enabled` | true | bool | false = Flint never touches this light |
+| `enabled` | true | bool | false = Lantern never touches this light |
 | `curve` | `natural` | `natural` · `brightness_only` · `fixed` · `switch` | natural = curve + colour; brightness_only = leave colour alone; fixed = `fixed_pct` whenever needed; switch = on/off only |
 | `fixed_pct` | 80 | 1–100 | level for `fixed` |
 | `scale` | 1.0 | 0.25–2.0 | multiplies the curve (this lamp brighter/dimmer than the room) |
@@ -73,17 +81,17 @@ The room's `lux_sensor` is **indoor** (daylight + lamps). Ambient daylight = rea
 | `kelvin_offset` | 0 | −1000–1000 | warmer (−) / cooler (+) than the schema |
 | `soft_start` | `first_of_day` | `never` · `first_of_day` · `always` | when to fade in from off |
 | `soft_start_speed` | `normal` | `fast` 2 s · `normal` 20 s · `slow` 2 min · `sunrise` 15 min | how long that fade takes |
-| `lux_gain` | — | 0–5000 | lux this light adds at the room's sensor at 100 %; learned by Flint (Apply learned) or set by hand. Unset = the room file's `bulb_lux_gain` |
+| `lux_gain` | — | 0–5000 | lux this light adds at the room's sensor at 100 %; learned (Apply learned) or set by hand. Unset = the room file's `bulb_lux_gain` |
 
 ## 3. Who wins (precedence, lowest first)
 
 1. **Built-in defaults** (this document)
 2. **Config files**: `settings.yaml`, `rooms/*.yaml`
-3. **UI settings** (stored in Echo, Lantern's database)
+3. **UI settings** (stored in Lantern's database)
 4. **Locks**: a locked setting can't be changed by 3, by a reset, or by any future auto-tuning, until unlocked.
 
 At run time, on top of the settings: the room's **intention** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
-out), then **manual nudges** (decay away over the half-life), then **pins** from the Luxie switchboard
+out), then **manual nudges** (decay away over the half-life), then **pins** from learned patterns
 (pinned / off / ignore for a light in a discovered state).
 
 ## 4. The pipeline (every tick, every light)
@@ -100,7 +108,7 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 | 5 | `layers` | TV / party / sleep / wake blended by weight; seasonal lift |
 | 6 | `manual` | the decaying punch from a manual change |
 | 7 | `clamp` | the light's min/max |
-| 8 | `pins` | switchboard pin / off / ignore for the current state |
+| 8 | `pins` | pattern pin / off / ignore for the current state |
 | 9 | `output` | fade time (soft start/stop); only sent if it changed |
 
 ## 5. Invariants (always true; tested)
@@ -127,7 +135,7 @@ An intention is what someone is doing, as a **lean on the general curve**, never
 also holds off the triggers. While an intention is on, layers that react to media (`media == playing`) step aside.
 
 **Guesses only ask.** They need a change by a known Home Assistant user, at a level close to the intention's, in a
-situation where that intention was chosen on earlier days. Changes by Flint, Adaptive Lighting, automations or unknown
+situation where that intention was chosen on earlier days. Changes by Lantern, Adaptive Lighting, automations or unknown
 devices are never clues. The same change on 3 days that matches nothing is offered as a new intention. Changes made
 *during* an intention on 3 days are offered as its new `scale`.
 

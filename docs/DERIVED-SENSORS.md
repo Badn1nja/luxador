@@ -10,7 +10,7 @@ Today a sensor is one entity with one value. Real devices need to be read more c
 - A TV that **becomes** idle tells us a lot: it was just on, so someone is probably still around.
 - Several devices (TV, console, soundbar) together should read as one thing: "the entertainment is on".
 
-A **derived sensor** is a named device built from one or more source entities plus a few declarative conditions. It is what the rest of Lantern (zones, activities, Flint) would attach to, instead of raw entities.
+A **derived sensor** is a named device built from one or more source entities plus a few declarative conditions. It is what the rest of Lantern (zones, intentions, the engine) would attach to, instead of raw entities.
 
 ## What it would look like
 
@@ -38,7 +38,7 @@ Lux profiles (already built) are the numeric sibling of this: raw lux in, clean 
 
 ## The hard part: edges need events, not slots
 
-Echo records a **5-minute grid**. A "became idle" lasts a moment and can fall between two slots, so the grid can't tell us about it.
+Lantern records a **5-minute grid**. A "became idle" lasts a moment and can fall between two slots, so the grid can't tell us about it.
 Edges need a small **state-change log** (entity, from, to, time) for entities that are attached somewhere. Home Assistant already pushes these; Lantern subscribes to them for own-change detection, so the data is available live.
 
 Cost: one more small table with a short retention (days, not months). Only attached entities are logged.
@@ -64,7 +64,7 @@ A rule language grows. To keep it small:
 2. State-change log for attached entities (small, no behaviour change).
 3. Derived sensor with the three blocks, boolean output only, one preset (TV area).
 4. Replay a day against it before it is allowed to influence presence.
-5. Only then: PC/network activity as a source, and activity detection.
+5. Only then: PC activity as a source.
 
 ## Open questions
 

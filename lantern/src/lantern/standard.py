@@ -90,12 +90,20 @@ class RoomModel(Strict):
     lights: dict[str, LightSettings] = Field(default_factory=dict)
     lux_base: float | None = Field(None, ge=0, le=5000)  # what the room's sensor reads in the dark, lamps off
     daylight: DaylightModel | None = None  # used when the lux sensor is unavailable
+    dark_lux: float | None = Field(None, ge=0.1, le=2000)  # this room's own points; None = the house curve's
+    bright_lux: float | None = Field(None, ge=0.2, le=100000)
 
 
 class HouseModel(Strict):
     version: int = STANDARD_VERSION
     curve: CurveSettings = Field(default_factory=CurveSettings)
     rooms: dict[str, RoomModel] = Field(default_factory=dict)
+
+    def room_curve(self, room: str) -> CurveSettings:
+        """The general curve, with this room's own dark/bright points if it has them."""
+        rm = self.rooms.get(room)
+        own = {k: v for k in ("dark_lux", "bright_lux") if (v := getattr(rm, k, None)) is not None}
+        return self.curve.model_copy(update=own) if own else self.curve
 
     def owner(self, room: str, light: str) -> tuple[str, ZoneSettings]:
         rm = self.rooms[room]
@@ -168,6 +176,9 @@ def build_house(settings: dict[str, Any], rooms: dict[str, RoomConfig],
         if rname not in rooms:
             errors.append(f"rooms.{rname}: no such room")
             continue
+        own = model.room_curve(rname)
+        if own.bright_lux <= own.dark_lux:
+            errors.append(f"rooms.{rname}.bright_lux: must be greater than dark_lux ({own.dark_lux:g})")
         known = set(rooms[rname].bulbs)
         seen: dict[str, str] = {}
         for zname, z in rm.zones.items():

@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -37,14 +36,13 @@ from .seasonal import LIMITS as SEASONAL_LIMITS
 from .seasonal import SeasonalConfig, SeasonalModel, clean_overrides
 from .datalab import series as d_series
 from .ha_bridge import HABridge
-from .house import area_entities, classify, house_overview
+from .house import area_entities, classify, house_overview, lux_summary
 from .charts import Charts, parse_day
 from .echo import EchoStore
 from .intentions import DAYS as WEEKDAYS
 from .intentions import IntentionEngine, IntentionError
-from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs, SignalSpec
-from .opnsense import OpnsensePoller
-from . import sensors as sensor_math
+from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs
+from .readings import Readings, combine_media, number
 from .structure import Structure, StructureError, propose_room
 from .presence import PresenceSnapshot, PresenceTracker
 from .resolver import evaluate_overlay_condition, resolve_room
@@ -87,17 +85,12 @@ def _ha_options() -> dict[str, Any]:
 def _load_settings() -> dict[str, Any]:
     path = CONFIG_DIR / "settings.yaml"
     data = (yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}) or {}
-    opn = dict(data.get("opnsense") or {})
     ha_opts = _ha_options()
     if ha_opts:
         # The HA Configuration tab wins over settings.yaml for the things it exposes
         for key in ("dry_run", "tick_seconds"):
             if key in ha_opts:
                 data[key] = ha_opts[key]
-        for opt_key, key in (("opnsense_url", "url"), ("opnsense_api_key", "api_key"),
-                             ("opnsense_api_secret", "api_secret"), ("opnsense_verify_ssl", "verify_ssl")):
-            if ha_opts.get(opt_key) not in (None, ""):
-                opn[key] = ha_opts[opt_key]
     default_db = "/data/lantern.db" if IS_HA_APP else str(BASE_DIR / data.get("db_path", "data/lantern.db"))
     return {
         "ha_url": os.environ.get("LANTERN_HA_URL", data.get("ha_url", "")),
@@ -108,7 +101,6 @@ def _load_settings() -> dict[str, Any]:
         "host": data.get("host", "0.0.0.0"),
         "port": int(os.environ.get("LANTERN_PORT", data.get("port", 8099))),
         "presence_settle_seconds": float(data.get("presence_settle_seconds", 45)),
-        "net_active_kbps": float(data.get("net_active_kbps", 20)),
         "outdoor_lux_sensor": str(data.get("outdoor_lux_sensor") or ""),
         "sun_entity": str(data.get("sun_entity") or "sun.sun"),
         "time_zone": str(data.get("time_zone") or ""),
@@ -119,14 +111,6 @@ def _load_settings() -> dict[str, Any]:
         "longitude": data.get("longitude"),
         "seasonal": dict(data.get("seasonal") or {}),
         "curve": dict(data.get("curve") or {}),
-        "opnsense": {
-            "url": os.environ.get("LANTERN_OPNSENSE_URL", opn.get("url", "")),
-            "api_key": os.environ.get("LANTERN_OPNSENSE_KEY", opn.get("api_key", "")),
-            "api_secret": os.environ.get("LANTERN_OPNSENSE_SECRET", opn.get("api_secret", "")),
-            "verify_ssl": bool(opn.get("verify_ssl", True)),
-            "interface": str(opn.get("interface", "lan")),
-            "poll_seconds": float(opn.get("poll_seconds", 15)),
-        },
     }
 
 
@@ -138,7 +122,6 @@ class EngineRuntime:
         self.echo = EchoStore(self.settings["db_path"])
         # The house structure lives in Echo. Old rooms/*.yaml + schemas.yaml are read once, then ignored.
         self.structure = Structure(self.echo, log=self._log_structure)
-        self.sensor_live: dict[str, dict[str, Any]] = {}  # entity -> last cleaned reading (smoothing state)
         migrated = self.structure.migrate(CONFIG_DIR, DEFAULT_CONFIG_DIR if DEFAULT_CONFIG_DIR.exists() else BASE_DIR / "config")
         for item in migrated:
             logger.info("Migrated into the database: %s", item)
@@ -156,10 +139,6 @@ class EngineRuntime:
         self.presence = PresenceTracker(settle_seconds=self.settings["presence_settle_seconds"])
         self.presence_snap: dict[str, PresenceSnapshot] = {}
         self.last_rollup: datetime | None = None
-        # Minute-grid accumulators for device <-> zone correlation
-        self._pres_minute: dict[str, tuple[str, dict[str, bool]]] = {}
-        self._net_minute: tuple[str, dict[str, tuple[str, float]]] | None = None
-        self.net = OpnsensePoller(**self.settings["opnsense"])
         self.bridge = HABridge(
             ha_url=self.settings["ha_url"],
             ha_token=self.settings["ha_token"],
@@ -172,6 +151,7 @@ class EngineRuntime:
         self._live_state_cache: dict[str, dict[str, Any] | None] = {}
         self.last_datalab_rebuild: datetime | None = None
         self.darkness_ema: dict[str, tuple[float, datetime]] = {}
+        self.light_learned: dict[str, tuple[Any, dict[str, Any]]] = {}  # room -> (history stamp, what Readings learned)
         self.on_dates: dict[tuple[str, str], str] = {}
         self.last_vacuum: datetime | None = None
         # Not connected to Home Assistant: inputs are "nothing known" (empty room, no lux), never made-up numbers.
@@ -412,69 +392,18 @@ class EngineRuntime:
     def live(self) -> bool:
         return self.bridge.connected
 
-    def effective_room(self, room_name: str) -> RoomConfig:
-        """Room config plus any network devices you accepted as zone signals (no YAML edit needed)."""
-        rcfg = self.rooms[room_name]
-        learned = [s for s in self.echo.get_learned_signals(room_name) if s["status"] == "accepted" and s["zone"]]
-        if not learned:
-            return rcfg
-        zones = {z: zc.model_copy(deep=True) for z, zc in rcfg.presence.zones.items()}
-        for s in learned:
-            if s["zone"] not in zones:
-                continue
-            existing = {sig.host for sig in zones[s["zone"]].signals if sig.host}
-            if s["host"] in existing:
-                continue
-            zones[s["zone"]].signals.append(SignalSpec(
-                name=s["name"] or s["host"], source="opnsense", host=s["host"],
-                active_kbps=s["active_kbps"] if s["active_kbps"] is not None else self.settings["net_active_kbps"],
-            ))
-        return rcfg.model_copy(update={"presence": rcfg.presence.model_copy(update={"zones": zones})})
-
-    def _accumulate_minutes(self, room_name: str, snap: PresenceSnapshot, now: datetime) -> None:
-        """Fold this tick into the current minute; flush the previous minute when it rolls over."""
-        minute = now.strftime("%Y-%m-%dT%H:%M")
-        occ = {"room": snap.occupied, **{z: zs.occupied for z, zs in snap.zones.items()}}
-        cur = self._pres_minute.get(room_name)
-        if cur and cur[0] != minute:
-            self.echo.record_presence_minute(cur[0], room_name, cur[1])
-            cur = None
-        if cur is None:
-            self._pres_minute[room_name] = (minute, occ)
-        else:
-            for k, v in occ.items():
-                cur[1][k] = cur[1].get(k, False) or v
-
-    def _accumulate_net(self, now: datetime, floor_kbps: float = 5.0) -> None:
-        if not self.net.ready:
-            return
-        minute = now.strftime("%Y-%m-%dT%H:%M")
-        if self._net_minute and self._net_minute[0] != minute:
-            if self._net_minute[1]:
-                self.echo.record_net_minute(*self._net_minute)
-            self._net_minute = None
-        if self._net_minute is None:
-            self._net_minute = (minute, {})
-        bucket = self._net_minute[1]
-        for h in self.net.hosts:
-            key = h.mac or h.ip
-            if not key or h.kbps < floor_kbps:
-                continue
-            prev = bucket.get(key)
-            bucket[key] = (h.hostname, max(h.kbps, prev[1] if prev else 0.0))
-
     def update_presence(self, room_name: str, now: datetime) -> PresenceSnapshot:
         """Advance the ROOM > PRESENCE > ZONE tracker; persist signal changes/episodes only from live data."""
-        rcfg = self.effective_room(room_name)
+        rcfg = self.rooms[room_name]
         if self.live:
-            upd = self.presence.update(rcfg, self.bridge.states, self.net, now)
+            upd = self.presence.update(rcfg, self.bridge.states, now)
         else:
             sim = self.sim_overrides.get(room_name, RoomInputs())
             sim_states = dict(sim.entity_states)
             for me in rcfg.media_sensors:  # let the sandbox TV dropdown drive any signal bound to a media player
                 sim_states[me] = {"state": sim.media_state}
             upd = self.presence.update(
-                rcfg, sim_states, self.net, now,
+                rcfg, sim_states, now,
                 zone_overrides=sim.zones, occupied_override=sim.occupied, hold=False, settle_seconds=0,
             )
         upd.snapshot.recorded = self.live
@@ -482,7 +411,6 @@ class EngineRuntime:
             for sig in upd.signal_changes:
                 self.echo.record_signal_event(room_name, sig.scope, sig.name, sig.source, sig.active,
                                                sig.available, sig.value, ts=now)
-            self._accumulate_minutes(room_name, upd.snapshot, now)
         self.presence_snap[room_name] = upd.snapshot
         return upd.snapshot
 
@@ -515,14 +443,14 @@ class EngineRuntime:
         states = self.bridge.states
         warnings: list[str] = []
         lux_source = "sensor"
-        lux_raw = states.get(rcfg.lux_sensor or "", {}).get("state")
-        try:
-            lux = float(lux_raw)
-        except (TypeError, ValueError):
-            lux = 0.0
-            lux_source = "unavailable"
-            warnings.append(f"Lux sensor {rcfg.lux_sensor or '(none)'} is {lux_raw!r}: darkness comes from the sun instead")
-        media = sensor_math.combine_media(states, rcfg.media_sensors)
+        lux = number(states.get(rcfg.lux_sensor or ""))
+        if lux is None:
+            lux, lux_source = 0.0, "unavailable"
+            if rcfg.lux_sensor:
+                st = states.get(rcfg.lux_sensor) or {}
+                name = (st.get("attributes") or {}).get("friendly_name") or rcfg.lux_sensor
+                warnings.append(f"{name} isn't reporting, so darkness comes from the sun for now")
+        media = combine_media(states, rcfg.media_sensors)
         bedtime = bool(rcfg.bedtime_entity) and states.get(rcfg.bedtime_entity or "", {}).get("state") == "on"
         unavailable = [s.key for s in snap.signals if not s.available]
         if unavailable:
@@ -657,22 +585,8 @@ class EngineRuntime:
         )
         return {"before": from_bri, "after": to_bri}
 
-    def sensor_profiles(self) -> dict[str, dict[str, Any]]:
-        return self.echo.get_structure("sensor")
-
-    def update_sensors(self, now: datetime) -> None:
-        """Run every profiled sensor's latest reading through its profile (smoothing advances with real time)."""
-        for entity, prof in self.sensor_profiles().items():
-            st = self.bridge.states.get(entity) or {}
-            last = self.sensor_live.get(entity) or {}
-            dt = (now - last["at"]).total_seconds() if last.get("at") else 0.0
-            res = sensor_math.clean(st.get("state"), prof, last.get("lux"), dt)
-            self.sensor_live[entity] = {**res, "at": now}
-
     async def tick_once(self) -> None:
         now = datetime.now()
-        self._accumulate_net(now)
-        self.update_sensors(now)
         for rname in list(self.rooms):
             self.update_presence(rname, now)
             self.step_darkness(rname, now)
@@ -726,7 +640,6 @@ async def _background_loop() -> None:
             now = datetime.now()
             if runtime.last_rollup is None or (now - runtime.last_rollup).total_seconds() >= 3600:
                 runtime.last_rollup = now
-                runtime.echo.prune_minutes()
                 runtime.echo.apply_retention({"ha_history": runtime.settings["detail_days"],
                                               "slot_archive": runtime.settings["history_days"]})
                 if runtime.last_vacuum is None or (now - runtime.last_vacuum).total_seconds() >= 7 * 86400:
@@ -749,13 +662,11 @@ async def lifespan(_app: FastAPI):
     runtime = EngineRuntime()
     ws_task = asyncio.create_task(runtime.bridge.run_ws_loop())
     tick_task = asyncio.create_task(_background_loop())
-    net_task = asyncio.create_task(runtime.net.run())
     try:
         yield
     finally:
         ws_task.cancel()
         tick_task.cancel()
-        net_task.cancel()
         runtime.echo.close()
 
 
@@ -766,14 +677,6 @@ class PunchRequest(BaseModel):
     role: str
     delta_pct: float
     actor: str = "manual_ui"
-
-
-class DeviceDecisionRequest(BaseModel):
-    host: str
-    status: str  # accepted | ignored | clear
-    zone: str | None = None
-    name: str | None = None
-    active_kbps: float | None = None
 
 
 class ImportRequest(BaseModel):
@@ -834,6 +737,7 @@ async def get_overview() -> dict[str, Any]:
             "friendly_name": st["room_config"]["friendly_name"],
             "occupied": inp["occupied"],
             "ambient_lux": inp["ambient_lux"],
+            "light": Readings(runtime, rname).glance(),
             "media_state": inp["media_state"],
             "inferred_state": ev["confidence"]["inferred_state"],
             "active_overlays": ev["active_overlays"],
@@ -844,11 +748,6 @@ async def get_overview() -> dict[str, Any]:
             "total_roles": len(ev["roles"]),
         })
     return {
-        "house": {
-            "implemented": False,
-            "note": "House-level presence/mode is not built yet (per-room presence only)",
-        },
-        "opnsense": runtime.net.status(),
         "rooms": room_cards,
         "dry_run": runtime.bridge.dry_run,
         "ha_connected": runtime.bridge.connected,
@@ -1013,41 +912,20 @@ async def get_presence(room_name: str) -> dict[str, Any]:
         "snapshot": snap.to_dict(),
         "recording": runtime.live,
         "signal_health": runtime.echo.signal_health(room_name),
-        "opnsense": runtime.net.status(),
     }
+
+
+@app.get("/api/rooms/{room_name}/readings")
+async def get_readings(room_name: str) -> dict[str, Any]:
+    """Everything Lantern reads for this room, cleaned up, in one place: light, people, TV and sun."""
+    _room_or_404(room_name)
+    return Readings(runtime, room_name).everything()
 
 
 @app.get("/api/rooms/{room_name}/contested")
 async def get_contested(room_name: str, hours: float = 24.0) -> dict[str, Any]:
     assert runtime is not None
     return {"lights": runtime.echo.contested_lights(room_name, hours=hours)}
-
-
-@app.get("/api/learn/{room_name}/devices")
-async def get_device_associations(room_name: str, days: int = 7) -> dict[str, Any]:
-    """Which network devices move with which zones (learned from the minute grid)."""
-    assert runtime is not None
-    data = runtime.echo.net_zone_associations(room_name, days=days, active_kbps=runtime.settings["net_active_kbps"])
-    data["opnsense"] = runtime.net.status()
-    return data
-
-
-@app.post("/api/learn/{room_name}/devices")
-async def decide_device(room_name: str, req: DeviceDecisionRequest) -> dict[str, Any]:
-    assert runtime is not None
-    if room_name not in runtime.rooms:
-        raise HTTPException(404, f"Unknown room: {room_name}")
-    if req.status not in ("accepted", "ignored", "clear"):
-        raise HTTPException(400, "status must be accepted, ignored or clear")
-    if req.status == "accepted" and req.zone not in runtime.rooms[room_name].presence.zones:
-        raise HTTPException(400, f"Unknown zone: {req.zone}")
-    name = req.name
-    if req.status == "accepted" and not name:
-        name = re.sub(r"[^a-z0-9_]+", "_", (req.host.split(".")[0]).lower()).strip("_") or "device"
-    runtime.echo.set_learned_signal(room_name, req.host, req.status, zone=req.zone, name=name,
-                                     active_kbps=req.active_kbps)
-    runtime.update_presence(room_name, datetime.now())  # show the new signal straight away
-    return {"ok": True}
 
 
 @app.get("/api/datalab/{room_name}")
@@ -1322,7 +1200,7 @@ async def room_day(room_name: str) -> dict[str, Any]:
     house = runtime.house_model()
     if not house:
         raise HTTPException(400, "house model invalid; fix it first")
-    curve = house.curve
+    curve = house.room_curve(room_name)
     rm = house.rooms.get(room_name)
     daylight = rm.daylight.model_dump() if rm and rm.daylight else None
     step = 15
@@ -1452,12 +1330,7 @@ async def datalab_together(room_name: str) -> dict[str, Any]:
     from .together import analyse
 
     slots = runtime.echo.load_slots(room_name)
-    net: dict[str, dict] = {}
-    for row in runtime.echo._conn.execute("SELECT minute, host, hostname, kbps FROM net_minutes").fetchall():
-        e = net.setdefault(row["host"], {"label": row["hostname"] or row["host"], "minutes": {}})
-        e["minutes"][row["minute"]] = row["kbps"]
-    return analyse(slots, net or None, now=datetime.now(runtime.datalab.tz()).replace(tzinfo=None),
-                   net_active_kbps=runtime.settings["net_active_kbps"])
+    return analyse(slots, now=datetime.now(runtime.datalab.tz()).replace(tzinfo=None))
 
 
 @app.post("/api/datalab/import")
@@ -1496,6 +1369,7 @@ class RoomCreate(BaseModel):
 class RoomUpdate(BaseModel):
     friendly_name: str | None = None
     lux_sensor: str | None = None
+    lux_peak_sensor: str | None = None
     media_sensors: list[str] | None = None
     presence: list[str] | None = None
     clear_delay_seconds: int | None = None
@@ -1513,7 +1387,6 @@ class ZoneUpdate(BaseModel):
     lights: list[str] | None = None
     mode: str | None = None
     idle_pct: float | None = None
-    lux_sensor: str | None = None
 
 
 class LightAdd(BaseModel):
@@ -1549,138 +1422,24 @@ async def house_structure() -> dict[str, Any]:
     """Every room as stored: light groups, zones, sensors. The database is the source of truth."""
     assert runtime is not None
     return {"rooms": runtime.structure.rooms_raw(), "errors": runtime.structure_errors,
-            "home": runtime.structure.home(),
             "migrated": runtime.echo.get_structure("meta").get("migrated", {}).get("items", [])}
-
-
-class EntityAssign(BaseModel):
-    entity: str
-    zone: str | None = None
-
-
-class ActivityCreate(BaseModel):
-    name: str
-
-
-def _home_change(fn, *args) -> dict[str, Any]:
-    assert runtime is not None
-    try:
-        fn(*args)
-    except KeyError as exc:
-        raise HTTPException(404, f"not found: {exc}")
-    except StructureError as exc:
-        raise HTTPException(400, str(exc))
-    return {"ok": True, "home": runtime.structure.home()}
-
-
-@app.post("/api/house/rooms/{room_name}/entities")
-async def house_room_entity_add(room_name: str, req: EntityAssign) -> dict[str, Any]:
-    kind = classify(req.entity, runtime.bridge.states.get(req.entity))
-    if not kind:
-        raise HTTPException(400, f"{req.entity} isn't a light, presence, lux or media entity")
-    return _structure_change(runtime.structure.assign_entity, room_name, req.entity, kind, req.zone)
-
-
-@app.delete("/api/house/rooms/{room_name}/entities/{entity}")
-async def house_room_entity_remove(room_name: str, entity: str) -> dict[str, Any]:
-    return _structure_change(runtime.structure.unassign_entity, room_name, entity)
-
-
-@app.post("/api/house/home/entities")
-async def house_home_entity_add(req: EntityAssign) -> dict[str, Any]:
-    return _home_change(runtime.structure.home_add_entity, req.entity)
-
-
-@app.delete("/api/house/home/entities/{entity}")
-async def house_home_entity_remove(entity: str) -> dict[str, Any]:
-    return _home_change(runtime.structure.home_remove_entity, entity)
-
-
-@app.post("/api/house/activities")
-async def house_activity_add(req: ActivityCreate) -> dict[str, Any]:
-    return _home_change(runtime.structure.add_activity, req.name)
-
-
-@app.delete("/api/house/activities/{name}")
-async def house_activity_remove(name: str) -> dict[str, Any]:
-    return _home_change(runtime.structure.remove_activity, name)
 
 
 @app.get("/api/house/entities")
 async def house_entities() -> dict[str, Any]:
     """Lights, presence sensors, lux sensors and media players Home Assistant has (for pickers)."""
     assert runtime is not None
-    out: dict[str, list[dict[str, str]]] = {"lights": [], "presence": [], "lux": [], "media": []}
+    out: dict[str, list[dict[str, Any]]] = {"lights": [], "presence": [], "lux": [], "media": []}
     used = {e: r for r, c in runtime.rooms.items() for ents in c.bulbs.values() for e in ents}
     for eid, st in sorted(runtime.bridge.states.items()):
         kind = classify(eid, st)
         if kind:
-            out[kind].append({"entity_id": eid, "name": (st.get("attributes") or {}).get("friendly_name") or eid,
-                              "room": used.get(eid)})
+            name = (st.get("attributes") or {}).get("friendly_name") or eid
+            row = {"entity_id": eid, "name": name, "room": used.get(eid)}
+            if kind == "lux":  # e.g. an ESPHome "24h max": describes another sensor, so never the room's main one
+                row["summary"] = lux_summary(eid)
+            out[kind].append(row)
     return {"connected": runtime.bridge.connected, **out}
-
-
-class SensorProfileBody(BaseModel):
-    preset: str = "indoor_room"
-    floor_lux: float | None = None
-    scale: float | None = None
-    smooth_seconds: float | None = None
-    min_valid: float | None = None
-    max_valid: float | None = None
-    dark_lux: float | None = None
-    bright_lux: float | None = None
-
-
-@app.get("/api/house/sensors")
-async def house_sensors() -> dict[str, Any]:
-    """Every light, presence, lux and media entity: where it is attached, and for lux sensors the profile and live cleaned value."""
-    assert runtime is not None
-    where = sensor_math.attachments(runtime.structure.rooms_raw(), runtime.structure.home()["entities"])
-    profiles = runtime.sensor_profiles()
-    items = []
-    for eid, st in sorted(runtime.bridge.states.items()):
-        kind = classify(eid, st)
-        if not kind:
-            continue
-        row: dict[str, Any] = {"entity_id": eid, "kind": kind, "state": st.get("state"),
-                               "name": (st.get("attributes") or {}).get("friendly_name") or eid,
-                               "attached": where.get(eid, [])}
-        if kind == "lux":
-            row["unit"] = (st.get("attributes") or {}).get("unit_of_measurement")
-            row["profile"] = profiles.get(eid)
-            live = runtime.sensor_live.get(eid)
-            if live:
-                row["live"] = {k: v for k, v in live.items() if k != "at"}
-            else:
-                row["live"] = {k: v for k, v in sensor_math.clean(
-                    st.get("state"), profiles.get(eid) or sensor_math.make_profile("raw")).items()}
-        items.append(row)
-    return {"connected": runtime.bridge.connected, "items": items,
-            "presets": {k: v for k, v in sensor_math.PRESETS.items()}, "limits": sensor_math.FIELDS}
-
-
-@app.put("/api/house/sensors/{entity_id}/profile")
-async def house_sensor_profile_set(entity_id: str, req: SensorProfileBody) -> dict[str, Any]:
-    assert runtime is not None
-    if classify(entity_id, runtime.bridge.states.get(entity_id)) != "lux":
-        raise HTTPException(400, "only lux sensors have a profile for now")
-    try:
-        prof = sensor_math.make_profile(req.preset, **req.model_dump(exclude={"preset"}))
-    except sensor_math.ProfileError as exc:
-        raise HTTPException(400, str(exc))
-    runtime.echo.put_structure("sensor", entity_id, prof)
-    runtime.sensor_live.pop(entity_id, None)
-    runtime._log_structure(f"sensor {entity_id}", f"profile set to {req.preset}")
-    return {"ok": True, "profile": prof}
-
-
-@app.delete("/api/house/sensors/{entity_id}/profile")
-async def house_sensor_profile_clear(entity_id: str) -> dict[str, Any]:
-    assert runtime is not None
-    runtime.echo.delete_structure("sensor", entity_id)
-    runtime.sensor_live.pop(entity_id, None)
-    runtime._log_structure(f"sensor {entity_id}", "profile removed")
-    return {"ok": True}
 
 
 @app.get("/api/house/areas/{area_id}/propose")
@@ -1775,16 +1534,9 @@ async def storage() -> dict[str, Any]:
     rep["retention_days"] = {**rep["retention_days"], "ha_history": runtime.settings["detail_days"],
                              "slots (5-min grid)": runtime.settings["detail_days"],
                              "slot_archive": runtime.settings["history_days"], "corrections": "forever", "intention_log": "forever", "hourly": "forever",
-                             "presence_minutes / net_minutes": 30, "seasonal": "forever (tiny)",
+                             "seasonal": "forever (tiny)",
                              "lts_hourly": "forever (tiny)"}
     return rep
-
-
-@app.get("/api/net/hosts")
-async def get_net_hosts() -> dict[str, Any]:
-    assert runtime is not None
-    hosts = sorted(runtime.net.hosts, key=lambda h: -h.kbps)
-    return {"status": runtime.net.status(), "hosts": [h.to_dict() for h in hosts]}
 
 
 def run() -> None:

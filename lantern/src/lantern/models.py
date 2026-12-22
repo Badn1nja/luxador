@@ -64,21 +64,18 @@ class OverlayConfig(BaseModel):
 
 
 class SignalSpec(BaseModel):
-    """One piece of evidence attached to a room or zone (HA entity or OPNsense network host).
+    """One piece of evidence attached to a room or zone (an HA entity).
 
-    Active rules (HA):  `states: [playing, paused]`, or numeric `above:` / `below:`,
+    Active rules:  `states: [playing, paused]`, or numeric `above:` / `below:`,
     otherwise on/home/playing/open/true count as active.
-    Active rules (OPNsense): host seen on the LAN, and if `active_kbps` is set, traffic >= that rate.
     """
 
     name: str
-    source: Literal["ha", "opnsense"] = "ha"
+    source: Literal["ha"] = "ha"
     entity: str | None = None
-    host: str | None = None  # MAC, IP or hostname as OPNsense reports it
     states: list[str] = Field(default_factory=list)
     above: float | None = None
     below: float | None = None
-    active_kbps: float | None = None
 
 
 class ZoneConfig(BaseModel):
@@ -90,7 +87,6 @@ class ZoneConfig(BaseModel):
     lights: list[str] = Field(default_factory=list)  # light groups this zone owns (Standard §1)
     mode: str | None = None  # join | own (None = standard default)
     idle_pct: float | None = None
-    lux_sensor: str | None = None  # this zone's own light sensor (Luxie); None = use the room's
 
 
 class PresenceConfig(BaseModel):
@@ -109,6 +105,7 @@ class RoomConfig(BaseModel):
     friendly_name: str = ""
     presence: PresenceConfig = Field(default_factory=PresenceConfig)
     lux_sensor: str | None = None
+    lux_peak_sensor: str | None = None  # optional "24h max" sensor; None = worked out from history
     media_sensor: str | None = None  # the first of media_sensors (kept for older readers)
     media_sensors: list[str] = Field(default_factory=list)
     bedtime_entity: str | None = "input_boolean.bedtime_mode"

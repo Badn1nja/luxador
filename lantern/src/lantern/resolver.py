@@ -34,16 +34,14 @@ from .standard import (
 )
 
 
-def standard_darkness(house: HouseModel, room_cfg: RoomConfig, inputs: RoomInputs) -> tuple[float, str]:
-    """Stage 2: raw darkness 0..1 and where it came from.
+def room_daylight(house: HouseModel, room_cfg: RoomConfig, inputs: RoomInputs) -> tuple[float | None, str]:
+    """Daylight in the room, without our own lamps, and where the number came from. None = can't tell.
 
-    Ambient daylight = room lux − sensor floor − what our own lights add (each light's lux_gain, learned or set;
-    the old static bulb_lux_gain otherwise). With the sensor unavailable, Flint predicts daylight from the sun
-    using the room's learned daylight model; with no model either, the sun's height alone decides.
+    Room lux − sensor floor − what our own lights add (each light's lux_gain, learned or set; the old static
+    bulb_lux_gain otherwise). With the sensor unavailable, the room's learned daylight model predicts it from the sun.
     """
-    curve = house.curve
     rm = house.rooms.get(room_cfg.room)
-    if curve.darkness_source == "ambient" and inputs.lux_source in ("sensor", "sandbox"):
+    if inputs.lux_source in ("sensor", "sandbox"):
         own = 0.0
         for role, ents in room_cfg.bulbs.items():
             pct = 0.0
@@ -57,14 +55,23 @@ def standard_darkness(house: HouseModel, room_cfg: RoomConfig, inputs: RoomInput
             own += gain * pct / 100.0
         floor = (rm.lux_base or 0.0) if rm else 0.0
         ambient = max(0.0, inputs.ambient_lux - floor - own)
-        return darkness_from_lux(ambient, curve), (
-            f"ambient {ambient:.0f} lx (room {inputs.ambient_lux:.0f} − own lights {own:.0f}"
-            + (f" − sensor floor {floor:.1f}" if floor else "") + ")")
-    if curve.darkness_source == "ambient" and rm and rm.daylight and inputs.sun_elev is not None:
+        return ambient, (f"ambient {ambient:.0f} lx (room {inputs.ambient_lux:.0f} − own lights {own:.0f}"
+                         + (f" − sensor floor {floor:.1f}" if floor else "") + ")")
+    if rm and rm.daylight and inputs.sun_elev is not None:
         from .lux import predict_daylight
 
         day = predict_daylight(rm.daylight.model_dump(), inputs.sun_elev) or 0.0
-        return darkness_from_lux(day, curve), f"predicted daylight {day:.0f} lx from the sun at {inputs.sun_elev:.0f}° (lux sensor unavailable)"
+        return day, f"predicted daylight {day:.0f} lx from the sun at {inputs.sun_elev:.0f}° (lux sensor unavailable)"
+    return None, ""
+
+
+def standard_darkness(house: HouseModel, room_cfg: RoomConfig, inputs: RoomInputs) -> tuple[float, str]:
+    """Stage 2: raw darkness 0..1 and where it came from: the room's daylight, else the sun's height alone."""
+    curve = house.room_curve(room_cfg.room)
+    if curve.darkness_source == "ambient":
+        day, note = room_daylight(house, room_cfg, inputs)
+        if day is not None:
+            return darkness_from_lux(day, curve), note
     d = darkness_from_sun(inputs.sun_elev)
     if d is not None:
         return d, f"sun {inputs.sun_elev:.0f}°"
