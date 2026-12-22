@@ -78,7 +78,17 @@ That loop is the product. Data, learning and the cat exist to tune it and to sho
 Database: 21 tables → 11. API: dead endpoints removed. Every number on screen comes from Home Assistant or your
 history; offline, the screens say so.
 
-## Next: the Activity layer (proposal, not built)
+## Charts (built)
+
+Day, week and year on one page, planned against actual (`charts.py`). "Planned" is the engine re-run with today's
+settings as if someone were in, using the measured lux where there is one, so tuning the curve shows how it would have
+fitted the past. Hourly sums (`hourly` table, about 9,000 small rows per room per year) are kept forever, so years stay
+separate.
+
+## The Activity layer (original proposal)
+
+> **Built in a simpler form as intentions** (docs/STANDARD.md §6): house-wide, chosen per room, and a *share* of the
+> one general curve instead of a library of separate curves. Per-zone activities are still open.
 
 The structure gains one level: **HOME › ROOM › ZONE › ACTIVITY**. An activity is something you *do* in a zone
 (watching TV on the sofa, working at the desk, a party) and its main job is to **pick a curve**.

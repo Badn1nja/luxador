@@ -233,6 +233,29 @@
     .std-cell .trk { height: 6px; background: #0a0d12; border-radius: 3px; overflow: hidden; }
     .std-cell .fl { height: 100%; border-radius: 3px; }
     .std-err { border: 1px solid var(--red); color: var(--red); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; font-size: .8rem; }
+    .in-box { border-top: 1px solid var(--border); margin: 10px 0; padding-top: 10px; }
+    [hidden] { display: none !important; }
+    /* ---- Charts ---- */
+    .ch-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    .ch-bar .btn { min-height: 36px; min-width: 36px; }
+    .ch-bar .btn:disabled { opacity: .35; cursor: default; }
+    .ch-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .ch-tiles .card { padding: 10px 14px; }
+    #chBody { transition: opacity .15s; }
+    #chBody.busy { opacity: .5; }
+    #chBody .card { margin-bottom: 14px; }
+    #chBody svg { display: block; width: 100%; touch-action: pan-y; }
+    #chBody svg text { fill: var(--muted); font-size: 11px; }
+    .ch-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 8px; font-size: .78rem; color: var(--muted); }
+    .ch-key span { display: inline-flex; align-items: center; gap: 6px; }
+    .ch-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .ch-pair > div { min-width: 0; }
+    .ch-table { max-height: 360px; overflow: auto; }
+    .in-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+    .in-row button { min-height: 36px; padding: 6px 14px; border-radius: 999px; }
+    .in-row button.on { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 700; }
+    .in-ask { border: 1px solid var(--gold); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+    .in-ask ul { margin: 4px 0 8px; padding-left: 18px; }
     #swInsights > summary { cursor: pointer; font-weight: 700; padding: 4px 0; }
     @media (max-width: 760px) {
       /* the grid stacks: one block per situation, levels labelled inline */
@@ -262,6 +285,7 @@
     <label class="inline" style="margin-left:auto;color:var(--muted);">Room
       <select id="roomPicker" onchange="selectRoom(this.value)"></select>
     </label>
+    <button id="nav-charts" onclick="showMainView('charts')">📈 Charts</button>
     <button id="nav-setup" onclick="showMainView('setup')">🧩 Setup</button>
     <button id="nav-sensors" onclick="showMainView('sensors')">📡 Sensors</button>
     <button id="nav-flint" class="parked" onclick="showMainView('flint')">🔥 Flint</button>
@@ -304,6 +328,19 @@
 
 
     <!-- SETUP: the foundation. Rooms, zones, and which entities belong where. Associations only. -->
+    <section id="view-charts" class="view">
+      <div class="ch-bar">
+        <div class="seg" role="group" aria-label="Time range" id="chRange"></div>
+        <button class="btn" aria-label="Earlier" onclick="chMove(-1)">‹</button>
+        <strong id="chWhen" aria-live="polite"></strong>
+        <button class="btn" aria-label="Later" id="chNext" onclick="chMove(1)">›</button>
+        <button class="btn" id="chToday" onclick="CH.end=null;CH.year=null;loadCharts()">Today</button>
+        <label class="inline">Light <select id="chLight" onchange="CH.light=this.value;loadCharts()"></select></label>
+      </div>
+      <div id="chBody"></div>
+      <div id="chTip" class="dl-tip" role="status"></div>
+    </section>
+
     <section id="view-setup" class="view">
       <div class="card">
         <div class="row"><h2 id="suTitle">Setup</h2>
@@ -565,6 +602,7 @@
       document.getElementById("view-" + name).classList.add("active");
       document.getElementById("nav-" + name).classList.add("active");
       if (name === "overview") loadOverview();
+      if (name === "charts") loadCharts();
       if (name === "setup") loadSetup();
       if (name === "sensors") loadSensors();
       if (name === "logs") loadLogs();
@@ -875,7 +913,7 @@
         <div><span class="kpi">${st.file_mb}</span> MB on disk${st.reclaimable_mb ? ` (${st.reclaimable_mb} MB freed at the next weekly compaction)` : ""}</div>
         <table style="margin-top:6px;"><thead><tr><th>Table</th><th>Rows</th><th>Kept</th></tr></thead><tbody>${
           top.map(([t, n]) => `<tr><td>${esc(t)}</td><td>${n.toLocaleString()}</td><td>${esc(keep(t))}</td></tr>`).join("")}</tbody></table>
-        <div style="margin-top:6px;">Full detail for ${st.retention_days["slots (5-min grid)"]} days; older data is folded into the seasonal table (forever, about 1 MB per room).</div>`;
+        <div style="margin-top:6px;">Luxie learns from the last ${st.retention_days["slots (5-min grid)"]} days. The 5-minute grid is kept for ${st.retention_days["slot_archive"]} days, and changes you make to the lights are kept forever.</div>`;
     }
 
     // ---------------------------------------------------------------- the year (24 x 365)
@@ -1519,9 +1557,11 @@
             <div><div class="kpi">${r.active_roles}/${r.total_roles}</div><div class="muted">lights would be on</div></div>
           </div>` : ""}
           ${(r.warnings || []).map(w => `<div class="muted" style="color:var(--gold);margin-bottom:6px;">⚠ ${esc(w)}</div>`).join("")}
+          <div class="in-box" data-intention="${esc(r.room)}"></div>
           <button class="btn primary" onclick="openRoom('${esc(r.room)}')">Set up</button>
           <button class="btn danger" onclick="removeRoom('${esc(r.room)}', '${esc(r.friendly_name)}')">Remove</button>
         </div>`).join("");
+      loadIntentions();
       loadHouseAreas();
       renderAddRoomPicker();
       const cont = await fetch(`./api/rooms/${ROOM}/contested`).then(r => r.json());
@@ -1532,6 +1572,391 @@
           <td>${l.fighting ? "<span class='pill alert'>fighting</span>" : ""}</td></tr>`).join("") ||
         `<tr><td colspan="4" class="muted">${data.ha_connected ? "Nothing else has touched these lights in 24 h." : "Needs Home Assistant connected."}</td></tr>`;
     }
+
+    // ===================================================================== INTENTIONS (what you're doing)
+    async function loadIntentions() {
+      for (const box of document.querySelectorAll("[data-intention]")) {
+        const res = await fetch(`./api/rooms/${box.dataset.intention}/intention`);
+        if (res.ok) renderIntention(box, await res.json());
+      }
+    }
+    setInterval(() => {
+      // Don't redraw under someone typing a name
+      if (CURRENT_VIEW === "overview" && !document.hidden && !document.activeElement?.closest?.(".in-ask")) loadIntentions();
+    }, 15000);
+    async function inDo(btn, path, body) {
+      const box = btn.closest("[data-intention]");
+      const res = await fetch(`./api/rooms/${box.dataset.intention}/${path}`, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+      const out = await res.json();
+      if (res.ok) return renderIntention(box, out);
+      if (res.status === 409) return loadIntentions();
+      box.querySelector(".in-err").textContent = String(out.detail);
+    }
+    function renderIntention(box, d) {
+      const a = d.active, held = a && a.source !== "trigger";
+      const btn = (id, label, on) => `<button class="btn ${on ? "on" : ""}" aria-pressed="${on}" onclick='inDo(this, "intention", {id: ${id ? `"${id}"` : "null"}})'>${esc(label)}</button>`;
+      const g = d.question;
+      const pct = (v) => `${Math.round(v * 100)}%`;
+      box.innerHTML = `<div class="row"><strong>What are you doing?</strong>
+          <span class="muted">${a ? `${esc(a.name)}: ${esc(a.why)}` : "Automatic: following the curve"}</span></div>
+        <div class="in-row">${btn(null, "Automatic", !held)}${btn("normal", "Normal", held && a.id === "normal")}${d.options.map(o => btn(o.id, o.name, held && a.id === o.id)).join("")}</div>
+        ${g ? `<div class="in-ask"><strong>${g.kind === "new" ? "Is this something you do?" : `${esc(g.name)}?`}</strong>
+          <ul class="muted">${g.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul>
+          ${g.kind === "new" ? `<input aria-label="Name for this" placeholder="Name it, e.g. Reading" maxlength="40" /> ` : ""}
+          <button class="btn primary" onclick='inDo(this, "guess", {yes: true, name: this.parentNode.querySelector("input")?.value || null})'>${g.kind === "new" ? "Save it" : "Yes"}</button>
+          <button class="btn" onclick='inDo(this, "guess", {yes: false})'>No</button></div>` : ""}
+        ${d.suggestions.map(s => `<div class="in-ask"><strong>Change ${esc(s.name)} from ${pct(s.from)} to ${pct(s.to)} of normal?</strong>
+          <div class="muted" style="margin:4px 0 8px;">${esc(s.why)}</div>
+          <button class="btn primary" onclick='inDo(this, "suggestions/${s.id}", {accept: true})'>Change it</button>
+          <button class="btn" onclick='inDo(this, "suggestions/${s.id}", {accept: false})'>Keep ${pct(s.from)}</button></div>`).join("")}
+        <div class="in-err" role="alert" style="color:var(--red);font-size:.8rem;"></div>`;
+    }
+
+    // Setup: the library. An intention is a share of the usual light, never a fixed level.
+    const IN = { list: [], days: [] };
+    async function inLoadSetup() {
+      const d = await fetch("./api/intentions").then(r => r.json());
+      IN.list = d.intentions; IN.days = d.weekdays;
+      const host = document.getElementById("inSetup");
+      if (host) host.innerHTML = inSetupHtml();
+    }
+    async function inSave(id, body, method = "PUT") {
+      const res = await fetch(`./api/intentions/${id}`, { method, headers: {"Content-Type": "application/json"}, body: method === "PUT" ? JSON.stringify(body) : undefined });
+      const out = await res.json();
+      document.getElementById("suMsg").innerHTML = res.ok ? "Saved." : `<span style="color:var(--red)">Not saved: ${esc(out.detail)}</span>`;
+      inLoadSetup();
+    }
+    const inGet = (id) => IN.list.find(i => i.id === id);
+    const inTrig = (t) => (t.kind === "media" ? "something is playing" : t.kind === "entity" ? `${t.entity} is ${t.state}`
+      : `${t.days.length ? t.days.map(d => IN.days[d].slice(0, 3)).join(", ") : "every day"} ${t.start}–${t.end}`) + (t.room ? ` (${t.room})` : " (every room)");
+    function inTrigAdd(id) {
+      const box = document.getElementById(`inT-${id}`), kind = box.querySelector("[data-k]").value;
+      const t = { kind, room: ROOM };
+      if (kind === "entity") { t.entity = box.querySelector("[data-e]").value.trim(); t.state = box.querySelector("[data-s]").value.trim() || "on"; }
+      if (kind === "schedule") { t.start = box.querySelector("[data-a]").value; t.end = box.querySelector("[data-b]").value; t.days = [...box.querySelectorAll("[data-d]:checked")].map(x => +x.dataset.d); }
+      inSave(id, { triggers: [...inGet(id).triggers, t] });
+    }
+    function inTrigKind(id, kind) {
+      document.getElementById(`inT-${id}`).querySelectorAll("[data-for]").forEach(x => x.hidden = x.dataset.for !== kind);
+    }
+    function inOff(id, light, on) {
+      const off = { ...inGet(id).off }, mine = new Set(off[ROOM] || []);
+      on ? mine.add(light) : mine.delete(light);
+      off[ROOM] = [...mine];
+      inSave(id, { off });
+    }
+    function inAdd() {
+      const name = (prompt("What do you call it? e.g. Reading") || "").trim();
+      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
+      if (!id) return;
+      if (inGet(id)) { document.getElementById("suMsg").textContent = `${name} already exists.`; return; }
+      inSave(id, { name });
+    }
+    function inSetupHtml() {
+      const lights = Object.keys(suRoom()?.bulbs || {});
+      return IN.list.map(i => `<div class="su-scope"><div><strong>${esc(i.name)}</strong><br>
+          <button class="btn danger" style="margin-top:6px;" onclick="if (confirm('Delete ${esc(i.id)}? It goes for every room.')) inSave('${i.id}', null, 'DELETE')">Delete</button></div><div>
+        <div class="std-ctl">
+          <label><span class="t">Light level</span><input type="range" min="0.05" max="1.5" step="0.05" value="${i.scale}" oninput="this.nextElementSibling.textContent=Math.round(this.value*100)+'%'" onchange="inSave('${i.id}', {scale: +this.value})"/><span class="v">${Math.round(i.scale * 100)}%</span></label>
+          <label><span class="t">Warmer / cooler</span><input type="range" min="-2000" max="2000" step="100" value="${i.kelvin_offset}" oninput="this.nextElementSibling.textContent=this.value+'K'" onchange="inSave('${i.id}', {kelvin_offset: +this.value})"/><span class="v">${i.kelvin_offset}K</span></label>
+        </div>
+        <div class="muted" style="margin-top:8px;">Stays off in this room</div>
+        <div class="su-chips">${lights.map(l => `<label class="inline"><input type="checkbox" ${(i.off[ROOM] || []).includes(l) ? "checked" : ""} onchange="inOff('${i.id}', '${esc(l)}', this.checked)"/> ${esc(l)}</label>`).join("") || `<span class="muted">no lights yet</span>`}</div>
+        <div class="muted" style="margin-top:8px;">Starts by itself when</div>
+        <div class="su-chips">${i.triggers.map((t, k) => `<span class="std-chip">${esc(inTrig(t))} <a href="#" aria-label="remove" onclick="inSave('${i.id}', {triggers: inGet('${i.id}').triggers.filter((_, n) => n !== ${k})});return false;">✕</a></span>`).join("") || `<span class="muted">never: you choose it, or say yes to a guess</span>`}</div>
+        <details style="margin-top:6px;"><summary class="muted" style="cursor:pointer;">+ Add a trigger for this room</summary>
+          <div id="inT-${i.id}" class="su-chips" style="margin-top:6px;">
+            <select data-k aria-label="Trigger" onchange="inTrigKind('${i.id}', this.value)"><option value="media">Something is playing</option><option value="schedule">Days and times</option><option value="entity">A switch or sensor</option></select>
+            <span data-for="schedule" hidden class="su-chips">${IN.days.map((d, k) => `<label class="inline"><input type="checkbox" data-d="${k}"/> ${d.slice(0, 3)}</label>`).join("")}
+              <input type="time" data-a aria-label="From" value="18:00"/> to <input type="time" data-b aria-label="To" value="19:00"/></span>
+            <span data-for="entity" hidden class="su-chips"><input data-e aria-label="Entity" placeholder="input_boolean.yoga"/> is <input data-s aria-label="State" value="on" style="width:70px"/></span>
+            <button class="btn primary" onclick="inTrigAdd('${i.id}')">Add</button></div></details>
+      </div></div>`).join("");
+    }
+    function suIntentions() {
+      inLoadSetup();
+      return `<div class="muted">What you do in a room, as a share of the light it would normally get: 50% of normal is dimmer on a dull day than on a dark night. These are shared by every room. If two start at once, the higher one in this list wins.</div>
+        <div id="inSetup" class="muted">Loading…</div>
+        <div style="margin-top:10px;"><button class="btn" onclick="inAdd()">+ Add an intention</button></div>`;
+    }
+
+    // ===================================================================== CHARTS (day / week / year: planned vs actual)
+    const CH = { range: "day", end: null, year: null, light: "", data: null, room: null, seq: 0 };
+    const CH_RANGES = [["day", "Day"], ["week", "Week"], ["year", "Year"]];
+    const chLocal = (iso) => new Date(iso + "T12:00:00");
+    const chIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const chDate = (iso, o = { weekday: "short", day: "numeric", month: "short" }) => chLocal(iso).toLocaleDateString(undefined, o);
+    const chHM = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(Math.round(m % 60)).padStart(2, "0")}`;
+    const chPct = (v) => v == null ? "no data" : `${Math.round(v)}%`;
+
+    async function loadCharts() {
+      if (CH.room !== ROOM) { CH.room = ROOM; CH.light = ""; }
+      document.getElementById("chRange").innerHTML = CH_RANGES.map(([k, l]) => `<button class="${CH.range === k ? "active" : ""}" aria-pressed="${CH.range === k}" onclick="CH.range='${k}';loadCharts()">${l}</button>`).join("");
+      const roles = ROOMS.find(r => r.room === ROOM)?.roles || [];
+      const sel = document.getElementById("chLight");
+      sel.innerHTML = `<option value="">Whole room (brightest)</option>` + roles.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
+      sel.value = CH.light;
+      const body = document.getElementById("chBody"), seq = ++CH.seq;
+      if (!ROOM) { body.innerHTML = `<div class="card muted">Add a room on Home first.</div>`; return; }
+      body.classList.add("busy");
+      const q = new URLSearchParams();
+      if (CH.light) q.set("light", CH.light);
+      if (CH.range === "year") { if (CH.year) q.set("year", CH.year); }
+      else { q.set("days", CH.range === "week" ? 7 : 1); if (CH.end) q.set("end", CH.end); }
+      const res = await fetch(`./api/rooms/${ROOM}/charts/${CH.range === "year" ? "year" : "days"}?${q}`).catch(() => null);
+      const out = res ? await res.json().catch(() => ({})) : {};
+      if (seq !== CH.seq) return;  // a newer choice is on its way
+      body.classList.remove("busy");
+      if (!res?.ok) { body.innerHTML = `<div class="card muted">Couldn't load the charts. ${esc(out.detail || "")}</div>`; return; }
+      CH.data = out;
+      renderCharts();
+    }
+    function chMove(dir) {
+      if (!CH.data) return;
+      if (CH.range === "year") CH.year = (CH.data.year ?? new Date().getFullYear()) + dir;
+      else if (CH.data.days) {
+        const d = chLocal(CH.data.days.at(-1).date);
+        d.setDate(d.getDate() + dir * (CH.range === "week" ? 7 : 1));
+        CH.end = chIso(d) >= CH.data.today ? null : chIso(d);
+      }
+      loadCharts();
+    }
+    function chOpen(range, end) { CH.range = range; CH.end = end; loadCharts(); }
+
+    function renderCharts() {
+      const d = CH.data, when = document.getElementById("chWhen"), next = document.getElementById("chNext");
+      chHide();
+      document.getElementById("chBody").innerHTML = "";
+      if (d.weeks) {
+        when.textContent = d.year;
+        next.disabled = d.year >= new Date().getFullYear();
+        document.getElementById("chToday").hidden = next.disabled;
+        return chYear(d);
+      }
+      const end = d.days.at(-1).date;
+      when.textContent = d.days.length === 1 ? chDate(end) : `${chDate(d.days[0].date, { day: "numeric", month: "short" })} – ${chDate(end, { day: "numeric", month: "short" })}`;
+      next.disabled = end >= d.today;
+      document.getElementById("chToday").hidden = next.disabled;
+      chDays(d);
+    }
+
+    // ---- pieces
+    function chCard(title, note) {
+      const c = document.createElement("div"); c.className = "card";
+      const h = document.createElement("h2"); h.textContent = title; c.appendChild(h);
+      if (note) { const p = document.createElement("div"); p.className = "muted"; p.style.marginBottom = "8px"; p.textContent = note; c.appendChild(p); }
+      document.getElementById("chBody").appendChild(c);
+      return c;
+    }
+    function chAdd(parent, cls) { const n = document.createElement("div"); if (cls) n.className = cls; parent.appendChild(n); return n; }
+    function chText(svg, x, y, text, anchor = "start") { const t = el("text", { x, y, "text-anchor": anchor }, svg); t.textContent = text; return t; }
+    function chTip(ev, title, rows) {
+      const tip = document.getElementById("chTip");
+      tip.innerHTML = `<div class="k">${esc(title)}</div>` + rows.map(([v, k]) => `<div><strong>${esc(v)}</strong> <span class="k">${esc(k)}</span></div>`).join("");
+      tip.style.display = "block";
+      const r = ev.target.getBoundingClientRect();
+      const px = ev.clientX || r.left, py = ev.clientY || r.top;
+      tip.style.left = `${Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 8, px + 14))}px`;
+      tip.style.top = `${py + 14 + tip.offsetHeight > window.innerHeight ? py - tip.offsetHeight - 14 : py + 14}px`;
+    }
+    function chHide() { const t = document.getElementById("chTip"); if (t) t.style.display = "none"; }
+    function chTable(parent, head, rows, label = "Show as a table") {
+      const det = document.createElement("details");
+      det.innerHTML = `<summary class="muted" style="cursor:pointer;margin-top:8px;">${esc(label)}</summary><div class="ch-table"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+      parent.appendChild(det);
+    }
+    const chKeys = {
+      actual: `<span><svg style="width:18px;height:10px"><rect width="18" height="10" fill="var(--s2)" opacity=".25"/><path d="M0 1H18" stroke="var(--s2)" stroke-width="2"/></svg>What happened</span>`,
+      plan: `<span><svg style="width:18px;height:10px"><path d="M0 5H18" stroke="var(--text)" stroke-width="1.5" stroke-dasharray="6 4"/></svg>Planned, if someone's in</span>`,
+      change: `<span><svg style="width:10px;height:10px"><circle cx="5" cy="5" r="4" fill="var(--text)"/></svg>Changed by hand</span>`,
+      here: `<span><svg style="width:18px;height:10px"><rect y="3" width="18" height="4" rx="2" fill="var(--muted)"/></svg>Someone here</span>`,
+    };
+
+    // A run of points that share data: gaps stay gaps
+    function chRuns(vals, x, y) {
+      const runs = []; let cur = null;
+      vals.forEach((v, i) => { if (v == null) { cur = null; return; } if (!cur) runs.push(cur = []); cur.push([x(i), y(v), x(i + 1)]); });
+      return runs;
+    }
+    const chStep = (run) => run.map(([a, y, b], i) => `${i ? "L" : "M"}${a} ${y}H${b}`).join("");
+
+    // One day, 0–100 %, on a 24-hour axis. Used big (day) and small (each day of a week).
+    function chTrack(host, day, step, o) {
+      const W = Math.max(280, host.clientWidth), L = 38, R = 10, T = o.big ? 24 : 6, H = o.big ? 240 : 76;
+      const foot = 10 + (o.axis ? 18 : 0), full = T + H + foot;
+      const xs = (m) => L + (m / 1440) * (W - L - R), x = (i) => xs(i * step), y = (v) => T + (1 - v / 100) * H;
+      const svg = el("svg", { viewBox: `0 0 ${W} ${full}`, height: full, role: "img", tabindex: 0,
+        "aria-label": `${chDate(day.date)}: light level through the day, what happened against planned. Use the arrow keys to read values.` }, host);
+      (o.big ? [0, 25, 50, 75, 100] : [0, 100]).forEach(v => {
+        el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)" }, svg);
+        chText(svg, L - 6, y(v) + 4, `${v}%`, "end");
+      });
+      if (o.axis) [0, 6, 12, 18, 24].forEach(h => chText(svg, xs(h * 60), full - 3, chHM(h * 60), h === 0 ? "start" : h === 24 ? "end" : "middle"));
+      day.intentions.forEach(n => {
+        const a = xs(n.from), w = Math.max(2, xs(n.to) - a);
+        el("rect", { x: a, y: T, width: w, height: H, fill: "var(--text)", opacity: 0.07 }, svg);
+        if (o.big && w > n.name.length * 7) chText(svg, a + 2, T - 8, n.name);
+      });
+      chRuns(day.actual, x, y).forEach(run => {
+        el("path", { d: `${chStep(run)}V${y(0)}H${run[0][0]}Z`, fill: "var(--s2)", opacity: 0.18 }, svg);
+        el("path", { d: chStep(run), fill: "none", stroke: "var(--s2)", "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+      });
+      chRuns(day.plan, x, y).forEach(run => el("path", { d: chStep(run), fill: "none", stroke: "var(--text)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg));
+      let from = null;
+      [...day.occupied, 0].forEach((v, i) => {
+        if (v && from == null) from = i;
+        if (!v && from != null) { el("rect", { x: x(from), y: T + H + 4, width: Math.max(2, x(i) - x(from)), height: 4, rx: 2, fill: "var(--muted)" }, svg); from = null; }
+      });
+      day.changes.forEach(c => el("circle", { cx: xs(c.minute), cy: y(c.to), r: o.big ? 5 : 4, fill: "var(--text)", stroke: "var(--panel)", "stroke-width": 2 }, svg));
+
+      const cross = el("line", { y1: T, y2: T + H, stroke: "var(--muted)", visibility: "hidden" }, svg);
+      let at = Math.floor(720 / step);
+      const show = (ev, i) => {
+        at = Math.max(0, Math.min(day.plan.length - 1, i));
+        cross.setAttribute("x1", x(at)); cross.setAttribute("x2", x(at)); cross.setAttribute("visibility", "visible");
+        const m = at * step, rows = [[chPct(day.actual[at]), "happened"], [chPct(day.plan[at]), "planned"]];
+        if (day.lux[at] != null) rows.push([`${Math.round(day.lux[at])} lux`, "in the room"]);
+        if (day.occupied[at] != null) rows.push([day.occupied[at] ? "Yes" : "No", "someone here"]);
+        const n = day.intentions.find(n => n.from <= m && m < n.to);
+        if (n) rows.push([n.name, "intention"]);
+        day.changes.filter(c => Math.abs(c.minute - m) <= Math.max(step, 1440 * 12 / W)).slice(0, 3)
+          .forEach(c => rows.push([`${c.from}% → ${c.to}%`, `${c.role} at ${chHM(c.minute)}, by ${c.who}`]));
+        chTip(ev, `${chDate(day.date)} ${chHM(m)}`, rows);
+      };
+      const idx = (ev) => { const r = svg.getBoundingClientRect(); return Math.floor((((ev.clientX - r.left) * (W / r.width) - L) / (W - L - R)) * 1440 / step); };
+      const off = () => { chHide(); cross.setAttribute("visibility", "hidden"); };
+      svg.addEventListener("pointermove", ev => show(ev, idx(ev)));
+      svg.addEventListener("pointerdown", ev => show(ev, idx(ev)));
+      svg.addEventListener("pointerleave", off);
+      svg.addEventListener("blur", off);
+      svg.addEventListener("keydown", ev => {
+        const by = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+        if (by) { ev.preventDefault(); show(ev, at + by * Math.max(1, 15 / step)); }
+      });
+    }
+
+    function chDays(d) {
+      const body = document.getElementById("chBody"), s = d.stats, week = d.days.length > 1;
+      const none = d.days.every(x => x.actual.every(v => v == null));
+      if (!none) {
+        chAdd(body, "ch-tiles").innerHTML = [
+          [s.on_hours == null ? "–" : `${s.on_hours} h`, "lights on"],
+          [s.here_hours == null ? "–" : `${s.here_hours} h`, "someone here"],
+          [s.gap == null ? "–" : s.gap === 0 ? "On plan" : `${Math.abs(s.gap)} points ${s.gap > 0 ? "brighter" : "dimmer"}`, "than planned, while someone's here"],
+          [s.changes, s.changes === 1 ? "change by hand" : "changes by hand"],
+        ].map(([v, l]) => `<div class="card"><div class="kpi" style="font-size:1.25rem;">${esc(v)}</div><div class="muted">${esc(l)}</div></div>`).join("");
+      }
+      const card = chCard(week ? "The week, day by day" : "Light through the day",
+        none ? "Nothing recorded for this time, so this is only what's planned." : d.last && d.days.at(-1).date === d.today ? `Recorded up to ${d.last.slice(11)}. It updates every hour.` : "");
+      chAdd(card, "ch-key").innerHTML = (none ? "" : chKeys.actual) + chKeys.plan + (s.changes ? chKeys.change : "") + (none ? "" : chKeys.here);
+      d.days.forEach((day, i) => {
+        if (week) {
+          const b = document.createElement("button");
+          b.className = "btn"; b.style.margin = "8px 0 2px"; b.textContent = chDate(day.date); b.title = "Open this day";
+          b.onclick = () => chOpen("day", day.date);
+          card.appendChild(b);
+        }
+        chTrack(chAdd(card), day, d.step, { big: !week, axis: !week || i === d.days.length - 1 });
+      });
+      const rows = d.days.flatMap(day => day.plan.map((p, i) => [i * d.step, p, day, i]).filter(r => r[0] % (week ? 60 : 30) === 0)
+        .map(([m, p, x, i]) => [`${week ? chDate(x.date) + " " : ""}${chHM(m)}`, chPct(x.actual[i]), chPct(p), x.lux[i] ?? "–", x.occupied[i] == null ? "–" : x.occupied[i] ? "yes" : "no"]));
+      chTable(card, ["Time", "Happened", "Planned", "Lux", "Someone here"], rows);
+      if (s.changes) chTable(card, ["Changed by hand", "Light", "From", "To", "By"], d.days.flatMap(x => x.changes.map(c => [`${chDate(x.date)} ${chHM(c.minute)}`, c.role, `${c.from}%`, `${c.to}%`, c.who])), "Show the changes by hand as a table");
+      if (!week && d.days[0].lux.some(v => v != null)) chLux(d.days[0], d.step);
+    }
+
+    // Its own chart, not a second axis
+    function chLux(day, step) {
+      const card = chCard("Room brightness", "Lux at your sensor, lamps included."), host = chAdd(card);
+      const top = Math.max(10, ...day.lux.filter(v => v != null)), unit = 10 ** Math.floor(Math.log10(top)), max = Math.ceil(top / unit) * unit;
+      const W = Math.max(280, host.clientWidth), L = 38, R = 10, T = 8, H = 100, full = T + H + 20;
+      const x = (i) => L + (i * step / 1440) * (W - L - R), y = (v) => T + (1 - v / max) * H;
+      const svg = el("svg", { viewBox: `0 0 ${W} ${full}`, height: full, role: "img", "aria-label": `Room brightness through the day, up to ${Math.round(top)} lux` }, host);
+      [0, max / 2, max].forEach(v => { el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)" }, svg); chText(svg, L - 6, y(v) + 4, v.toLocaleString(), "end"); });
+      [0, 6, 12, 18, 24].forEach(h => chText(svg, x(h * 60 / step), full - 3, chHM(h * 60), h === 0 ? "start" : h === 24 ? "end" : "middle"));
+      chRuns(day.lux, x, y).forEach(run => el("path", { d: run.map(([a, b], i) => `${i ? "L" : "M"}${a} ${b}`).join(""), fill: "none", stroke: "var(--s1)", "stroke-width": 2, "stroke-linejoin": "round" }, svg));
+      svg.addEventListener("pointermove", ev => {
+        const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(day.lux.length - 1, Math.floor((((ev.clientX - r.left) * (W / r.width) - L) / (W - L - R)) * 1440 / step)));
+        chTip(ev, chHM(i * step), [[day.lux[i] == null ? "no data" : `${Math.round(day.lux[i])} lux`, "in the room"]]);
+      });
+      svg.addEventListener("pointerleave", chHide);
+    }
+
+    // ---- year: one hue, dark = off, light = full
+    const CH_RAMP = [[0x2a, 0x22, 0x22], [0x8a, 0x3a, 0x18], [0xd9, 0x59, 0x26], [0xf3, 0x9a, 0x6c], [0xff, 0xe0, 0xcf]];
+    function chColour(v) {
+      const p = Math.max(0, Math.min(1, v / 100)) * (CH_RAMP.length - 1), i = Math.min(CH_RAMP.length - 2, Math.floor(p));
+      return `rgb(${CH_RAMP[i].map((c, k) => Math.round(c + (CH_RAMP[i + 1][k] - c) * (p - i))).join(",")})`;
+    }
+    function chHeat(host, d, key) {
+      const W = Math.max(280, host.clientWidth), L = 38, R = 4, T = 2, ch = 9, H = 24 * ch, full = T + H + 18, cw = (W - L - R) / d.weeks.length;
+      const svg = el("svg", { viewBox: `0 0 ${W} ${full}`, height: full, role: "img", "aria-label": `${key === "plan" ? "Planned" : "Actual"} light by week of the year and hour of the day` }, host);
+      [0, 6, 12, 18].forEach(h => chText(svg, L - 6, T + h * ch + 9, chHM(h * 60), "end"));
+      let month = -1;
+      d.weeks.forEach((w, i) => {
+        const m = chLocal(w.start).getMonth();
+        if (m !== month) { month = m; if (W > 520 || m % 3 === 0) chText(svg, L + i * cw, full - 4, chDate(w.start, { month: "short" })); }
+        w[key].forEach((v, h) => { if (v != null) el("rect", { x: L + i * cw, y: T + h * ch, width: Math.max(1, cw - 1), height: ch - 1, fill: chColour(v) }, svg); });
+      });
+      ["sunrise", "sunset"].forEach(k => {
+        const p = d.weeks.map((w, i) => w[k] && [L + (i + 0.5) * cw, T + (+w[k].slice(0, 2) + w[k].slice(3) / 60) * ch]).filter(Boolean);
+        if (p.length) el("path", { d: p.map((q, i) => `${i ? "L" : "M"}${q[0]} ${q[1]}`).join(""), fill: "none", stroke: "var(--text)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
+      });
+      const lift = el("rect", { width: cw, height: ch, fill: "none", stroke: "var(--text)", "stroke-width": 1.5, visibility: "hidden" }, svg);
+      const cell = (ev) => { const r = svg.getBoundingClientRect(); return [Math.max(0, Math.min(d.weeks.length - 1, Math.floor(((ev.clientX - r.left) * (W / r.width) - L) / cw))), Math.max(0, Math.min(23, Math.floor(((ev.clientY - r.top) * (full / r.height) - T) / ch)))]; };
+      svg.addEventListener("pointermove", ev => {
+        const [i, h] = cell(ev), w = d.weeks[i];
+        lift.setAttribute("x", L + i * cw); lift.setAttribute("y", T + h * ch); lift.setAttribute("visibility", "visible");
+        chTip(ev, `Week of ${chDate(w.start, { day: "numeric", month: "short" })}, ${chHM(h * 60)}–${chHM(h * 60 + 60)}`,
+          [[chPct(w.actual[h]), "happened, on average"], [chPct(w.plan[h]), "planned"], ...(w.sunset ? [[`${w.sunrise} – ${w.sunset}`, "daylight"]] : [])]);
+      });
+      svg.addEventListener("pointerleave", () => { chHide(); lift.setAttribute("visibility", "hidden"); });
+    }
+    function chYear(d) {
+      const card = chCard("The year at a glance", `Each square is one hour of the day, averaged over a week. ${d.days_recorded ? `${d.days_recorded} day${d.days_recorded === 1 ? "" : "s"} recorded in ${d.year}.` : `Nothing recorded in ${d.year} yet.`}`);
+      chAdd(card, "ch-key").innerHTML = `<span>Off <i style="width:90px;height:10px;border-radius:3px;background:linear-gradient(90deg, ${CH_RAMP.map(c => `rgb(${c.join(",")})`).join(",")})"></i> Full</span><span>Blank: nothing recorded</span>${d.located ? `<span><svg style="width:18px;height:10px"><path d="M0 5H18" stroke="var(--text)" stroke-width="1.5" stroke-dasharray="6 4"/></svg>Sunrise and sunset</span>` : ""}`;
+      const pair = chAdd(card, "ch-pair");
+      const boxes = [["actual", "What happened"], ["plan", "Planned, if someone's in and the sky is clear"]].map(([k, t]) => {
+        const b = chAdd(pair), h = document.createElement("h3"); h.textContent = t; b.appendChild(h); return [k, b];
+      });
+      boxes.forEach(([k, b]) => {
+        if (k === "plan" && !d.located) { chAdd(b, "muted").textContent = "Needs your location, from Home Assistant or the settings file."; return; }
+        chHeat(b, d, k);
+      });
+      chTable(card, ["Week of", ...[0, 3, 6, 9, 12, 15, 18, 21].map(h => chHM(h * 60))],
+        d.weeks.map(w => [chDate(w.start, { day: "numeric", month: "short" }), ...[0, 3, 6, 9, 12, 15, 18, 21].map(h => `${w.actual[h] == null ? "–" : chPct(w.actual[h])} / ${w.plan[h] == null ? "–" : chPct(w.plan[h])}`)]));
+      chMonths(d);
+    }
+    function chMonths(d) {
+      const had = d.last_year_months.some(m => m.hours != null), now = d.months.some(m => m.hours != null);
+      const card = chCard(CH.light ? "Hours a day this light is on" : "Hours a day with any light on", had || now ? "Averaged over the days recorded in each month." : "This fills in after the first full day of recording.");
+      if (!had && !now) return;
+      const sets = [...(had ? [[d.year - 1, d.last_year_months, "var(--muted)"]] : []), [d.year, d.months, "var(--s2)"]];
+      if (had) chAdd(card, "ch-key").innerHTML = sets.map(([y, , c]) => `<span><i style="width:10px;height:10px;border-radius:2px;background:${c}"></i>${y}</span>`).join("");
+      const host = chAdd(card), W = Math.max(280, host.clientWidth), L = 38, R = 4, T = 16, H = 140, full = T + H + 20, slot = (W - L - R) / 12;
+      const top = Math.max(1, ...sets.flatMap(s => s[1].map(m => m.hours || 0))), tick = top > 12 ? 6 : top > 6 ? 3 : top > 3 ? 2 : 1, max = Math.ceil(top / tick) * tick;
+      const y = (v) => T + (1 - v / max) * H, bw = Math.min(24, (slot - 6) / sets.length - 2);
+      const name = (m) => new Date(2001, m, 1).toLocaleDateString(undefined, { month: W > 520 ? "short" : "narrow" });
+      const svg = el("svg", { viewBox: `0 0 ${W} ${full}`, height: full, role: "img", "aria-label": "Hours of light a day, by month" }, host);
+      for (let v = 0; v <= max; v += tick) { el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)" }, svg); chText(svg, L - 6, y(v) + 4, `${v} h`, "end"); }
+      for (let m = 0; m < 12; m++) {
+        const mid = L + (m + 0.5) * slot, x0 = mid - (sets.length * (bw + 2) - 2) / 2;
+        chText(svg, mid, full - 3, name(m), "middle");
+        sets.forEach(([, ms, c], k) => {
+          const h = ms[m].hours; if (h == null) return;
+          const a = x0 + k * (bw + 2), t = y(h), r = Math.min(4, y(0) - t, bw / 2);
+          if (h > 0) el("path", { d: `M${a} ${y(0)}V${t + r}Q${a} ${t} ${a + r} ${t}H${a + bw - r}Q${a + bw} ${t} ${a + bw} ${t + r}V${y(0)}Z`, fill: c }, svg);
+        });
+        const hit = el("rect", { x: L + m * slot, y: 0, width: slot, height: T + H, fill: "transparent", tabindex: 0, role: "img",
+          "aria-label": `${new Date(2001, m, 1).toLocaleDateString(undefined, { month: "long" })}: ${sets.map(([yr, ms]) => `${yr} ${ms[m].hours ?? "no data"}`).join(", ")} hours` }, svg);
+        const show = (ev) => chTip(ev, new Date(2001, m, 1).toLocaleDateString(undefined, { month: "long" }), sets.map(([yr, ms]) => [ms[m].hours == null ? "no data" : `${ms[m].hours} h a day`, `${yr}${ms[m].days ? `, from ${ms[m].days} day${ms[m].days === 1 ? "" : "s"}` : ""}`]));
+        hit.addEventListener("pointermove", show); hit.addEventListener("focus", show);
+        hit.addEventListener("pointerleave", chHide); hit.addEventListener("blur", chHide);
+      }
+      chTable(card, ["Month", ...sets.map(s => s[0])], d.months.map((_, m) => [name(m), ...sets.map(s => s[1][m].hours == null ? "–" : `${s[1][m].hours} h`)]));
+    }
+    window.addEventListener("scroll", chHide, { passive: true });
+    window.addEventListener("resize", () => { if (CURRENT_VIEW === "charts" && CH.data) { clearTimeout(CH.timer); CH.timer = setTimeout(renderCharts, 150); } });
 
     async function loadLogs() {
       const data = await fetch(`./api/luxie/${ROOM}/logs`).then(r => r.json());
@@ -1934,7 +2359,7 @@
 
     // ---------------------------------------------------------------- SETUP: rooms, zones, entities (associations only)
     const SU = { tab: "general" };
-    const SU_TABS = [["general", "General"], ["echo", "Echo · presence"], ["luxie", "Luxie · lux"], ["flint", "Flint · lights"]];
+    const SU_TABS = [["general", "General"], ["echo", "Echo · presence"], ["luxie", "Luxie · lux"], ["flint", "Flint · lights"], ["intentions", "Intentions"]];
     const q = (v) => JSON.stringify(v).replace(/"/g, "&quot;");
 
     async function loadSetup() {
@@ -1968,7 +2393,7 @@
       if (!raw) { body.innerHTML = `<div class="muted">No room selected. Add one on Home.</div>`; return; }
       document.getElementById("suTitle").textContent = `${raw.friendly_name || ROOM} · setup`;
       document.getElementById("suTabs").innerHTML = SU_TABS.map(([k, l]) => `<button class="${SU.tab === k ? "active" : ""}" onclick="SU.tab='${k}';renderSetup()">${l}</button>`).join("");
-      body.innerHTML = ({ general: suGeneral, echo: suEcho, luxie: suLuxie, flint: suFlint })[SU.tab](raw);
+      body.innerHTML = ({ general: suGeneral, echo: suEcho, luxie: suLuxie, flint: suFlint, intentions: suIntentions })[SU.tab](raw);
     }
 
     // General: the room's name and its zones

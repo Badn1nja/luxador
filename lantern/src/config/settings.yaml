@@ -39,7 +39,8 @@ seasonal:
   day_start: "07:00"          # winter lift applies between these times
   day_end: "20:00"
 
-detail_days: 90              # days of full detail kept (raw HA history + 5-min grid). Older data is folded into a tiny forever seasonal table.
+detail_days: 90              # the window Luxie learns from: raw HA history + the 5-min grid, rebuilt hourly
+history_days: 730            # how long the 5-min grid itself is kept (older slots are archived whole, not averaged)
 
 # OPNsense network signals (laptop online / actively moving data). API key needs
 # 'Diagnostics: ARP Table' + 'Reporting: Traffic' privileges. Prefer env vars for the secret:

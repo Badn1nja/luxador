@@ -31,6 +31,7 @@ there is exactly one source of truth.
 | `zones` | Zones occupied during the slot | room zones |
 | `media` | TV playing | room `media_sensor` |
 | `lights` | Per-role brightness % at slot midpoint (max of the role's bulbs; 0 = off) | room `bulbs` |
+| `set_by` | Who set that level: `lantern`, `user`, `adaptive_lighting`, `automation`, or `integration` (a wall switch, remote or unknown device). Absent for imported history: HA doesn't keep it | HA context, live only |
 | `light_max` | Brightest role | derived |
 | `intent`, `intent_source` | Rule label (see below) | labeller |
 
@@ -106,13 +107,15 @@ Measured on a simulated month of live running, one room: the old 5-second tick l
 | Data | Kept |
 |---|---|
 | Raw HA history (`ha_history`) and the 5-minute grid (`slots`) | `detail_days` (default 90), the window the models train on |
+| The same grid after that window (`slot_archive`), every 5 minutes, not averaged | `history_days` (default 730) |
+| Changes people made (`corrections`), with lux, sun, zones, TV and state at that moment | forever |
 | Tick log (`raw_events`, now every 5 min) | 7 days |
 | Audit log (`causal_log`, only real moves ≥ 2 %) | 14 days |
 | `light_samples`, `foreign_writes` | 30 days |
 | `presence_minutes`, `net_minutes` | 30 days |
 | `seasonal` (week × hour × daytype sums), `lts_hourly` | forever, about 1 MB per room |
 
-Slots that age out of the detail window are folded into `seasonal` exactly once. The database is compacted weekly.
+Slots that age out of the detail window are archived whole and folded into `seasonal` exactly once. The database is compacted weekly.
 The Luxie tab has a Storage card with live sizes.
 
 ## The yearly model

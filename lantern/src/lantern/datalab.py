@@ -85,18 +85,34 @@ def normalize_history(raw: Iterable[dict[str, Any]]) -> list[tuple[str, str, str
     """HA history state objects -> (entity_id, utc_iso_ts, state, attrs_json) keeping only useful attributes.
 
     HA's minimal responses omit entity_id/attributes after the first item, so carry the entity forward.
+
+    A light's level is an *attribute*, and HA's `last_changed` only moves when the state itself does (on/off).
+    Lights are therefore dated by `last_updated`, or every dim after switch-on would share one timestamp and be
+    dropped as a duplicate. Everything else keeps `last_changed`, so chatty attributes don't add rows.
     """
     out = []
     last_entity = None
+    last_light: dict[str, tuple[str, str]] = {}
     for st in raw:
         ent = st.get("entity_id") or last_entity
         last_entity = ent
-        ts = st.get("last_changed") or st.get("last_updated")
+        light = bool(ent) and ent.startswith("light.")
+        first, second = ("last_updated", "last_changed") if light else ("last_changed", "last_updated")
+        ts = st.get(first) or st.get(second)
         if not ent or not ts:
             continue
         attrs = st.get("attributes") or {}
         keep = {k: attrs[k] for k in _KEEP_ATTRS if attrs.get(k) is not None}
-        out.append((ent, parse_ts(ts).astimezone(timezone.utc).isoformat(), str(st.get("state")), json.dumps(keep)))
+        if st.get("_by"):  # who set this level: only known for changes seen live
+            keep["by"] = st["_by"]
+        when, state, kept = parse_ts(ts).astimezone(timezone.utc), str(st.get("state")), json.dumps(keep)
+        if light:
+            if last_light.get(ent) == (state, kept):
+                continue  # some other attribute changed; nothing we keep did
+            last_light[ent] = (state, kept)
+            # The recorder stores float seconds: whole milliseconds make an import line up with live capture
+            when = when.replace(microsecond=when.microsecond // 1000 * 1000)
+        out.append((ent, when.isoformat(), state, kept))
     return out
 
 
@@ -187,11 +203,15 @@ def build_slots(
 
         lights: dict[str, float | None] = {}
         kelvin: dict[str, int | None] = {}
+        set_by: dict[str, str] = {}  # who set each light group's level; absent = not known (e.g. imported history)
         for role, ents_ in ents.lights.items():
             reads = [at(e) for e in ents_]
             vals = [_bri_pct(*r) for r in reads]
             known = [v for v in vals if v is not None]
             lights[role] = max(known) if known else None
+            who = next((r[1]["by"] for r, v in zip(reads, vals) if v is not None and v == lights[role] and r[1].get("by")), None)
+            if who:
+                set_by[role] = who
             ks = [r[1].get("color_temp_kelvin") for r, v in zip(reads, vals) if v and r[1].get("color_temp_kelvin")]
             kelvin[role] = int(ks[0]) if ks else None
         known_lights = [v for v in lights.values() if v is not None]
@@ -224,6 +244,7 @@ def build_slots(
             "media": media,
             "lights": lights,
             "kelvin": kelvin,
+            "set_by": set_by,
             "light_max": max(known_lights) if known_lights else None,
         })
         t = t2
@@ -502,6 +523,7 @@ class DataLab:
         self.bridge = bridge
         self.status: dict[str, Any] = {"state": "idle"}
         self._last_capture: dict[str, tuple[float, float | None]] = {}
+        self._last_light: dict[str, tuple[str, str]] = {}
 
     # ---- config
     def tz(self) -> tzinfo:
@@ -524,6 +546,10 @@ class DataLab:
         rows = normalize_history([{**state_obj, "entity_id": entity_id}])
         if not rows:
             return
+        if entity_id.startswith("light."):
+            if self._last_light.get(entity_id) == rows[0][2:]:
+                return  # nothing we keep changed
+            self._last_light[entity_id] = rows[0][2:]
         val = _num(rows[0][2])
         if val is not None and not entity_id.startswith("light."):
             ts = parse_ts(rows[0][1]).timestamp()
@@ -581,16 +607,19 @@ class DataLab:
         return int(self.settings.get("detail_days", 90) or 90)
 
     def fold_aged_slots(self, room: str, cutoff_slot: str) -> int:
-        """Move grid slots older than the detail window into the permanent seasonal table (once each)."""
+        """Slots leaving the detail window: kept whole in the archive, and summed into the seasonal table (once each)."""
         meta = self.store.load_model(room, "seasonal_meta")
         folded_until = json.loads(meta[1]).get("folded_until", "") if meta else ""
         old = [s for s in self.store.load_slots(room) if folded_until <= s["slot"] < cutoff_slot]
         if old:
+            self.store.archive_slots(room, old)
             self.store.merge_seasonal(room, seasonal_cells(old))
             self.store.save_model(room, "seasonal_meta", json.dumps({"folded_until": cutoff_slot}))
         return len(old)
 
     def rebuild(self, room: str) -> dict[str, Any]:
+        from .charts import hourly_rows
+
         ents = self.entities(room)
         span = self.store.history_span()
         if not span["first"]:
@@ -607,6 +636,7 @@ class DataLab:
                                       named=self.state_names(room), merges=self._get(room, "state_merges"),
                                       links=self._get(room, "state_links"))
         self.store.replace_slots(room, slots)
+        self.store.merge_hourly(room, hourly_rows(slots))
         self.store.save_model(room, "states", json.dumps(state_model))
         cov = coverage(slots)
         cov["states"] = state_model.get("k", 0)

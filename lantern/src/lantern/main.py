@@ -35,11 +35,13 @@ from .standard import (
 )
 from .seasonal import LIMITS as SEASONAL_LIMITS
 from .seasonal import SeasonalConfig, SeasonalModel, clean_overrides
-from .datalab import add_since_active as d_add_since_active
 from .datalab import series as d_series
 from .ha_bridge import HABridge
 from .house import area_entities, classify, house_overview
+from .charts import Charts, parse_day
 from .echo import EchoStore
+from .intentions import DAYS as WEEKDAYS
+from .intentions import IntentionEngine, IntentionError
 from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs, SignalSpec
 from .opnsense import OpnsensePoller
 from . import sensors as sensor_math
@@ -50,10 +52,15 @@ from .resolver import evaluate_overlay_condition, resolve_room
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("lantern.main")
 
-# Renamed from Luxador: the old LANTERN_* environment variables keep working.
-for _k, _v in list(os.environ.items()):
-    if _k.startswith("LANTERN_") and "LANTERN_" + _k[len("LANTERN_"):] not in os.environ:
-        os.environ["LANTERN_" + _k[len("LANTERN_"):]] = _v
+
+def _adopt_old_env() -> None:
+    """Renamed from Luxador: the old LUXADOR_* environment variables keep working (LANTERN_* wins)."""
+    for k, v in list(os.environ.items()):
+        if k.startswith("LUXADOR_"):
+            os.environ.setdefault("LANTERN_" + k[len("LUXADOR_"):], v)
+
+
+_adopt_old_env()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = BASE_DIR / "web"
@@ -107,6 +114,7 @@ def _load_settings() -> dict[str, Any]:
         "time_zone": str(data.get("time_zone") or ""),
         "max_states": int(data.get("max_states", 28) or 28),
         "detail_days": int(data.get("detail_days", 90) or 90),
+        "history_days": max(int(data.get("history_days", 730) or 730), int(data.get("detail_days", 90) or 90)),
         "latitude": data.get("latitude"),
         "longitude": data.get("longitude"),
         "seasonal": dict(data.get("seasonal") or {}),
@@ -135,6 +143,7 @@ class EngineRuntime:
         for item in migrated:
             logger.info("Migrated into the database: %s", item)
         self._fold_zone_overrides()
+        self.intentions = IntentionEngine(self.echo)
         self.schemas, self.rooms, self.structure_errors = self.structure.bundle()
         self.punches: dict[str, dict[str, PunchState]] = {}
         self.sim_overrides: dict[str, RoomInputs] = {}
@@ -186,9 +195,11 @@ class EngineRuntime:
                 if entity_id not in entities:
                     continue
                 self.echo.record_foreign_write(entity_id, kind, actor, old_bri, new_bri, room=rname, context_id=ctx_id)
+                if kind in ("user", "integration"):
+                    self._record_correction(rname, role, entity_id, kind, actor, old_bri, new_bri)
                 expected = self.last_applied_bri.get((rname, role), 0)
                 delta = float(new_bri - expected)
-                if kind == "automation" or self.bridge.dry_run:
+                if kind in ("automation", "adaptive_lighting") or self.bridge.dry_run:
                     why = ("dry-run: bulbs aren't ours yet, not learned" if self.bridge.dry_run
                            else "another automation is driving this light; not learned, disable it for this light")
                     self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, f"Foreign change ({kind}): {why}",
@@ -196,6 +207,57 @@ class EngineRuntime:
                     continue
                 if abs(delta) >= 3:
                     self.apply_punch(rname, role, delta, actor=actor, now=now)
+
+    def _record_correction(self, room: str, role: str, entity_id: str, kind: str, actor: str, old: int, new: int) -> None:
+        """Keep a person's change with the situation it was made in. Recording only: nothing here moves a light."""
+        try:
+            attrs = (self.bridge.states.get(entity_id) or {}).get("attributes") or {}
+            cid = self.echo.record_correction(
+                room, role, entity_id, kind, actor, old, new, kelvin=attrs.get("color_temp_kelvin"),
+                lantern_pct=self.last_applied_bri.get((room, role)),
+                context={**self.situation(room), "normal_pct": self.normal_level(room, role)})
+            if cid is not None and kind == "user":  # only a known person is a clue to what someone is doing
+                self.intentions.person_changed(room, cid)
+        except Exception as exc:  # bookkeeping must never stop the lights
+            logger.warning("could not record the change to %s: %s", entity_id, exc)
+
+    def situation(self, room: str) -> dict[str, Any]:
+        """What the room looks like right now: stored with every correction and every intention."""
+        inp = self.current_inputs(room)
+        local = datetime.now(self.datalab.tz())
+        state = self.live_state(room) or {}
+        return {
+            "local": local.strftime("%Y-%m-%dT%H:%M"), "weekday": local.weekday(),
+            "lux": inp.ambient_lux if inp.lux_source == "sensor" else None, "sun_elev": inp.sun_elev,
+            "darkness": inp.darkness, "occupied": inp.occupied, "zones": sorted(z for z, on in inp.zones.items() if on),
+            "media": inp.media_state, "bedtime": inp.bedtime, "state_id": state.get("id"),
+            "state_name": state.get("name"), "intent": state.get("intent"), "dry_run": self.bridge.dry_run,
+            "intention": (self.intentions.active(room) or {}).get("id"),
+        }
+
+    def normal_level(self, room: str, role: str) -> int:
+        """What the plain curve gives this light now: no intention, layers, pins or manual nudge."""
+        ev = resolve_room(self.rooms[room], self.schemas, self.current_inputs(room), datetime.now(), overlay_weights={},
+                          seasonal=self.seasonal_now(datetime.now()), house=self.house_model())
+        return ev.roles[role].brightness_pct
+
+    def step_intention(self, room: str) -> bool:
+        try:
+            inp = self.current_inputs(room)
+            return self.intentions.step(room, inp.occupied, inp.media_state, inp.entity_states, self.situation(room))
+        except Exception as exc:  # never let an intention stop the lights
+            logger.warning("intention for %s failed: %s", room, exc)
+            return False
+
+    def set_intention(self, room: str, iid: str | None) -> None:
+        self.intentions.choose(room, iid)
+        self.after_choice(room, (self.intentions.get(iid).name if iid and iid != "normal" else iid) or "automatic")
+
+    def after_choice(self, room: str, name: str) -> None:
+        # The nudge that led here is what the intention now stands for: keeping both would count it twice
+        self.punches.pop(room, None)
+        self.echo.log_causal_event(room, "(intention)", 0, 0, "you", f"intention: {name}")
+        self.step_intention(room)
 
     def reload(self) -> None:
         self.schemas, self.rooms, self.structure_errors = self.structure.bundle()
@@ -270,6 +332,10 @@ class EngineRuntime:
         if self.live:
             return ((self.bridge.states.get(self.settings.get("sun_entity") or "sun.sun") or {})
                     .get("attributes") or {}).get("elevation")
+        return self.sun_at(now)
+
+    def sun_at(self, now: datetime) -> float | None:
+        """The sun's height at any time, computed. (sun_now is HA's live reading: only ever true for this moment.)"""
         model = self.seasonal_model()
         if not model.located:
             return None
@@ -515,6 +581,7 @@ class EngineRuntime:
             seasonal=self.seasonal_now(now),
             house=self.house_model(),
             pins=self.current_pins(room_name),
+            intention=self.intentions.active(room_name),
         )
         return {
             "evaluation": ev.model_dump(mode="json"),
@@ -610,6 +677,7 @@ class EngineRuntime:
             self.update_presence(rname, now)
             self.step_darkness(rname, now)
             self.step_overlay_weights(rname, self.current_inputs(rname), now)
+            eased = self.step_intention(rname)
             data = self.evaluate_room(rname, now=now)
             ev = data["evaluation"]
             inputs = data["inputs"]
@@ -641,6 +709,8 @@ class EngineRuntime:
                 self.last_applied_bri[(rname, role)] = new_bri
                 rev_obj = RoleEvaluation.model_validate(r_dict)
                 rev_obj.transition_s = self.soft_start_seconds(rname, role, prev_bri, new_bri, now)
+                if eased and prev_bri and new_bri:  # a trigger started or ended: drift there, don't jump
+                    rev_obj.transition_s = max(rev_obj.transition_s, 20)
                 cmds.extend(await self.bridge.apply_role(rev_obj))
             self.last_commands[rname] = cmds
 
@@ -657,7 +727,8 @@ async def _background_loop() -> None:
             if runtime.last_rollup is None or (now - runtime.last_rollup).total_seconds() >= 3600:
                 runtime.last_rollup = now
                 runtime.echo.prune_minutes()
-                runtime.echo.apply_retention({"ha_history": runtime.settings["detail_days"]})
+                runtime.echo.apply_retention({"ha_history": runtime.settings["detail_days"],
+                                              "slot_archive": runtime.settings["history_days"]})
                 if runtime.last_vacuum is None or (now - runtime.last_vacuum).total_seconds() >= 7 * 86400:
                     runtime.last_vacuum = now
                     runtime.echo.vacuum()
@@ -833,6 +904,105 @@ async def get_luxie_logs(room_name: str, limit: int = 50) -> dict[str, Any]:
     return {"causal_logs": runtime.echo.get_causal_logs(room_name, limit=limit)}
 
 
+class IntentionBody(BaseModel):
+    name: str | None = None
+    scale: float | None = None
+    kelvin_offset: int | None = None
+    off: dict[str, list[str]] | None = None
+    triggers: list[dict[str, Any]] | None = None
+
+
+class IntentionChoice(BaseModel):
+    id: str | None = None  # an intention, "normal", or null for automatic
+
+
+class GuessAnswer(BaseModel):
+    yes: bool
+    name: str | None = None  # needed to name a new one
+
+
+class SuggestionAnswer(BaseModel):
+    accept: bool
+
+
+@app.get("/api/intentions")
+async def intentions_list() -> dict[str, Any]:
+    assert runtime is not None
+    return {"intentions": [i.model_dump() for i in runtime.intentions.all()], "weekdays": WEEKDAYS}
+
+
+@app.put("/api/intentions/{iid}")
+async def intention_save(iid: str, body: IntentionBody) -> dict[str, Any]:
+    assert runtime is not None
+    try:
+        runtime.intentions.save(iid, body.model_dump())
+    except IntentionError as exc:
+        raise HTTPException(400, str(exc))
+    return await intentions_list()
+
+
+@app.delete("/api/intentions/{iid}")
+async def intention_remove(iid: str) -> dict[str, Any]:
+    assert runtime is not None
+    try:
+        runtime.intentions.remove(iid)
+    except KeyError:
+        raise HTTPException(404, f"Unknown intention: {iid}")
+    for room in runtime.rooms:
+        runtime.step_intention(room)
+    return await intentions_list()
+
+
+@app.get("/api/rooms/{room_name}/intention")
+async def room_intention(room_name: str) -> dict[str, Any]:
+    """What this room is doing and why, what the guess engine would like to know, and what Luxie suggests."""
+    _room_or_404(room_name)
+    e = runtime.intentions
+    return {"active": e.active(room_name), "question": e.question(room_name), "suggestions": e.suggestions(room_name),
+            "options": [{"id": i.id, "name": i.name} for i in e.all()]}
+
+
+@app.post("/api/rooms/{room_name}/intention")
+async def room_intention_choose(room_name: str, req: IntentionChoice) -> dict[str, Any]:
+    _room_or_404(room_name)
+    try:
+        runtime.set_intention(room_name, req.id)
+    except KeyError:
+        raise HTTPException(404, f"Unknown intention: {req.id}")
+    return await room_intention(room_name)
+
+
+@app.post("/api/rooms/{room_name}/guess")
+async def room_guess_answer(room_name: str, req: GuessAnswer) -> dict[str, Any]:
+    _room_or_404(room_name)
+    try:
+        iid = runtime.intentions.answer(room_name, req.yes, req.name)
+    except KeyError:
+        raise HTTPException(409, "that question has gone")
+    except IntentionError as exc:
+        raise HTTPException(400, str(exc))
+    if iid:
+        runtime.after_choice(room_name, runtime.intentions.get(iid).name)
+    return await room_intention(room_name)
+
+
+@app.post("/api/rooms/{room_name}/suggestions/{iid}")
+async def room_suggestion_answer(room_name: str, iid: str, req: SuggestionAnswer) -> dict[str, Any]:
+    _room_or_404(room_name)
+    try:
+        runtime.intentions.settle_suggestion(room_name, iid, req.accept)
+    except KeyError:
+        raise HTTPException(409, "that suggestion has gone")
+    return await room_intention(room_name)
+
+
+@app.get("/api/luxie/{room_name}/corrections")
+async def get_corrections(room_name: str, limit: int = 200) -> dict[str, Any]:
+    """Changes people made to the lights, newest first, each with the situation it was made in."""
+    _room_or_404(room_name)
+    return {"corrections": runtime.echo.load_corrections(room_name, limit=max(1, min(limit, 5000)))}
+
+
 @app.get("/api/presence/{room_name}")
 async def get_presence(room_name: str) -> dict[str, Any]:
     assert runtime is not None
@@ -904,9 +1074,9 @@ async def datalab_series(room_name: str, range: str = "today", end: str | None =
     days, bucket = RANGES[range]
     end_dt = datetime.fromisoformat(end) if end else datetime.now(runtime.datalab.tz()).replace(tzinfo=None)
     start_dt = end_dt.replace(hour=0, minute=0) if days is None else end_dt - timedelta(days=days)
-    slots = runtime.echo.load_slots(room_name)
-    d_add_since_active(slots)
-    out = d_series(slots, start_dt.strftime("%Y-%m-%dT%H:%M"), end_dt.strftime("%Y-%m-%dT%H:%M"), bucket)
+    start_s, end_s = start_dt.strftime("%Y-%m-%dT%H:%M"), end_dt.strftime("%Y-%m-%dT%H:%M")
+    slots = runtime.echo.load_slots_between(room_name, start_s, end_s)  # reaches into the archive for older dates
+    out = d_series(slots, start_s, end_s, bucket)
     out.update({"range": range, "start": start_dt.isoformat(timespec="minutes"), "end": end_dt.isoformat(timespec="minutes")})
     return out
 
@@ -1167,7 +1337,7 @@ async def room_day(room_name: str) -> dict[str, Any]:
     pts, elevs = [], []
     for k in range(0, 1440, step):
         t = today + timedelta(minutes=k)
-        elev = runtime.sun_now(t)
+        elev = runtime.sun_at(t)
         elevs.append(elev)
         pts.append({"minute": k, "t": t.strftime("%H:%M"), "sun_elev": elev})
     peak = max([e for e in elevs if e is not None] or [0.0])
@@ -1200,6 +1370,36 @@ async def room_day(room_name: str) -> dict[str, Any]:
     return {"points": pts, "night": {"from": curve.night_from, "to": curve.night_to, "cap": curve.night_max_pct},
             "peak_sun_elev": round(peak, 1), "lux_peak": round(top, 1), "has_daylight_model": bool(daylight),
             "lux_days": len(slots) // 288, "now_minute": datetime.now().hour * 60 + datetime.now().minute}
+
+
+def _charts(room_name: str, light: str | None) -> Charts:
+    _room_or_404(room_name)
+    if light and light not in runtime.rooms[room_name].bulbs:
+        raise HTTPException(404, f"Unknown light: {light}")
+    return Charts(runtime, room_name, light or None)
+
+
+@app.get("/api/rooms/{room_name}/charts/days")
+async def charts_days(room_name: str, end: str | None = None, days: int = 1, light: str | None = None) -> dict[str, Any]:
+    """Planned and actual light, day by day, up to and including `end` (default today)."""
+    c = _charts(room_name, light)
+    if days not in (1, 7):
+        raise HTTPException(400, "days must be 1 or 7")
+    today = parse_day(None, runtime.datalab.tz())
+    try:
+        out = c.days(parse_day(end, runtime.datalab.tz()), days)
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "end must be a date, YYYY-MM-DD")
+    return {**out, "today": today.isoformat()}
+
+
+@app.get("/api/rooms/{room_name}/charts/year")
+async def charts_year(room_name: str, year: int | None = None, light: str | None = None) -> dict[str, Any]:
+    """A year by week and hour, planned and actual, and hours of use per month against the year before."""
+    c = _charts(room_name, light)
+    if year is not None and not 1971 <= year <= 2100:
+        raise HTTPException(400, "year must be 1971 to 2100")
+    return c.year(year or parse_day(None, runtime.datalab.tz()).year)
 
 
 @app.get("/api/house/seasonal")
@@ -1574,6 +1774,7 @@ async def storage() -> dict[str, Any]:
     rep = runtime.echo.storage_report()
     rep["retention_days"] = {**rep["retention_days"], "ha_history": runtime.settings["detail_days"],
                              "slots (5-min grid)": runtime.settings["detail_days"],
+                             "slot_archive": runtime.settings["history_days"], "corrections": "forever", "intention_log": "forever", "hourly": "forever",
                              "presence_minutes / net_minutes": 30, "seasonal": "forever (tiny)",
                              "lts_hourly": "forever (tiny)"}
     return rep

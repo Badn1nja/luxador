@@ -149,6 +149,9 @@ def fit_daylight(points: list[tuple[float, float]]) -> dict[str, Any]:
     if coef is None:
         return {"ok": False, "reason": "the sun barely moved in the data", "n": len(points)}
     a, b = math.exp(coef[0]), coef[1]
+    if not (0.1 <= round(b, 2) <= 5.0 and round(a, 1) <= 200000):  # the range the Standard accepts (DaylightModel)
+        return {"ok": False, "n": len(points),
+                "reason": "the room's light doesn't follow the sun in this data (short winter days, or lamps on all day)"}
     pred = [coef[0] + b * x for x in xs]
     ratios = sorted(math.exp(y - p) for y, p in zip(ys, pred))
     q = lambda p: ratios[min(len(ratios) - 1, int(p * (len(ratios) - 1)))]  # noqa: E731

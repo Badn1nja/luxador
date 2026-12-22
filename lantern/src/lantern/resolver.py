@@ -228,6 +228,7 @@ def resolve_room(
     seasonal: dict[str, Any] | None = None,
     house: HouseModel | None = None,
     pins: dict[str, dict[str, Any]] | None = None,
+    intention: dict[str, Any] | None = None,
 ) -> RoomEvaluation:
     """Resolve desired target & causal breakdown for every role in a room.
 
@@ -244,6 +245,8 @@ def resolve_room(
             weights[ov.name] = 1.0 if evaluate_overlay_condition(ov.when, inputs, now) else 0.0
     active_overlays = [
         ov for ov in sorted(room_cfg.overlays, key=lambda o: o.priority) if weights[ov.name] > 0.0
+        # A "something is playing" layer is a guess at what you're doing. An intention *is* what you're doing.
+        and not (intention and "media" in ov.when.lower())
     ]
     warp_minutes = int(round(sum(ov.time_warp_minutes * weights[ov.name] for ov in active_overlays)))
     season = seasonal if (seasonal and seasonal.get("applies")) else None
@@ -375,6 +378,20 @@ def resolve_room(
             base_pct = 0.0
             base_color = ColorOutput(mode="keep", stage="no_base_rule")
             matched_desc = "no base rule matched"
+
+        # The intention leans on whatever the room needs right now: a share of it, never a level of its own
+        if intention and base_pct > 0:
+            note = None
+            if role in intention["off"]:
+                base_pct, note = 0.0, f"{intention['name']}: this light stays off"
+            elif intention["scale"] != 1.0 and not (ls and ls.curve in ("fixed", "switch")):
+                base_pct = max(1.0, min(100.0, base_pct * intention["scale"]))
+                note = f"{intention['name']}: × {intention['scale']:g}"
+            if intention["kelvin_offset"] and base_color.mode == "kelvin" and base_color.kelvin:
+                k = max(1800, min(6500, base_color.kelvin + intention["kelvin_offset"]))
+                base_color = base_color.model_copy(update={"kelvin": k, "rgb": kelvin_to_rgb(k)})
+            if standard and note:
+                trace.append({"stage": "intention", "out": round(base_pct, 1), "note": note})
 
         # 2. Apply matching Overlays in priority order
         overlay_delta = 0.0

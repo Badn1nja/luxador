@@ -135,6 +135,51 @@ class EchoStore:
                 intent_source TEXT,
                 PRIMARY KEY (room, slot)
             );
+            -- Grid slots older than the detail window, unsummarised. Never rebuilt, so they cost disk but no CPU.
+            CREATE TABLE IF NOT EXISTS slot_archive (
+                room TEXT NOT NULL,
+                slot TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                PRIMARY KEY (room, slot)
+            );
+            -- Every change a person made to a light, with what the house looked like at that moment. Kept forever:
+            -- this is what Luxie learns preferences from, and it can't be recreated later.
+            -- Hourly sums per light, kept forever (about 9,000 small rows a year): the year chart, year by year
+            CREATE TABLE IF NOT EXISTS hourly (
+                room TEXT NOT NULL,
+                hour TEXT NOT NULL,       -- local, YYYY-MM-DDTHH
+                n INTEGER NOT NULL,       -- five-minute slots it is made of
+                any_on INTEGER NOT NULL,  -- of which some light was on
+                lights_json TEXT NOT NULL, -- role -> [sum of %, slots known, slots on]
+                PRIMARY KEY (room, hour)
+            );
+            CREATE TABLE IF NOT EXISTS corrections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                last_ts TEXT NOT NULL,
+                room TEXT NOT NULL,
+                role TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                kind TEXT NOT NULL,       -- user = a known person; integration = wall switch, remote or unknown device
+                actor TEXT,
+                from_pct INTEGER NOT NULL,
+                to_pct INTEGER NOT NULL,
+                kelvin INTEGER,
+                lantern_pct INTEGER,      -- what Flint wanted at the time (also in dry run)
+                context_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_corr_room_ts ON corrections(room, ts);
+            -- When each room had which intention, how it came about, and the situation it started in. Kept forever (tiny).
+            CREATE TABLE IF NOT EXISTS intention_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                end_ts TEXT,
+                room TEXT NOT NULL,
+                intention TEXT NOT NULL,
+                source TEXT NOT NULL,     -- chosen | guess | trigger | named (backfilled days) | rejected (you said no)
+                context_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_intlog_room ON intention_log(room, id);
             -- Forever, but tiny: every grid slot that ages out of the detail window is folded in here.
             -- One row per (room, ISO week, hour, daytype): ~2.5k rows per room, ever.
             CREATE TABLE IF NOT EXISTS seasonal (
@@ -263,6 +308,100 @@ class EchoStore:
         )
         self._conn.commit()
 
+    CORRECTION_MERGE_SECONDS = 120
+
+    def record_correction(
+        self, room: str, role: str, entity_id: str, kind: str, actor: str, from_pct: int, to_pct: int,
+        kelvin: int | None = None, lantern_pct: int | None = None, context: dict[str, Any] | None = None,
+        ts: datetime | None = None,
+    ) -> int | None:
+        """One row per decision: dragging a slider, or several bulbs of one group moving together, updates the row
+        started in the last two minutes (its `from` and context stay as they were before the first touch)."""
+        now = ts or datetime.now(timezone.utc)
+        since = _utc_iso(now - timedelta(seconds=self.CORRECTION_MERGE_SECONDS))
+        row = self._conn.execute(
+            "SELECT id FROM corrections WHERE room = ? AND role = ? AND kind = ? AND actor IS ? AND ts >= ? ORDER BY id DESC LIMIT 1",
+            (room, role, kind, actor, since)).fetchone()
+        if row:
+            self._conn.execute("UPDATE corrections SET to_pct = ?, kelvin = ?, last_ts = ? WHERE id = ?",
+                               (int(to_pct), kelvin, _utc_iso(now), row["id"]))
+            self._conn.commit()
+            return row["id"]
+        if abs(to_pct - from_pct) < 3:
+            return None  # a bulb rounding its own report
+        cur = self._conn.execute(
+            """INSERT INTO corrections (ts, last_ts, room, role, entity_id, kind, actor, from_pct, to_pct, kelvin,
+                   lantern_pct, context_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (_utc_iso(now), _utc_iso(now), room, role, entity_id, kind, actor, int(from_pct), int(to_pct), kelvin,
+             lantern_pct, json.dumps(context or {})))
+        self._conn.commit()
+        return cur.lastrowid
+
+    def merge_hourly(self, room: str, rows: list[dict[str, Any]]) -> None:
+        """Newer sums replace older ones, unless they cover less of the hour (the edge of the detail window)."""
+        self._conn.executemany(
+            """INSERT INTO hourly (room, hour, n, any_on, lights_json) VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(room, hour) DO UPDATE SET n = excluded.n, any_on = excluded.any_on,
+               lights_json = excluded.lights_json WHERE excluded.n >= hourly.n""",
+            [(room, r["hour"], r["n"], r["any_on"], json.dumps(r["lights"], separators=(",", ":"))) for r in rows])
+        self._conn.commit()
+
+    def load_hourly(self, room: str, year: int) -> list[dict[str, Any]]:
+        return [{"hour": r[0], "n": r[1], "any_on": r[2], "lights": json.loads(r[3])} for r in self._conn.execute(
+            "SELECT hour, n, any_on, lights_json FROM hourly WHERE room = ? AND hour >= ? AND hour < ? ORDER BY hour",
+            (room, f"{year:04d}", f"{year + 1:04d}"))]
+
+    def hourly_years(self, room: str) -> list[int]:
+        return [int(r[0]) for r in self._conn.execute(
+            "SELECT DISTINCT substr(hour, 1, 4) FROM hourly WHERE room = ? ORDER BY 1", (room,))]
+
+    def corrections_between(self, room: str, start: str, end: str) -> list[dict[str, Any]]:
+        """Manual changes in [start, end), by local time."""
+        out = []
+        for r in self._conn.execute(
+                """SELECT * FROM corrections WHERE room = ? AND json_extract(context_json, '$.local') >= ?
+                   AND json_extract(context_json, '$.local') < ? ORDER BY id""", (room, start, end)):
+            row = dict(r)
+            row["context"] = json.loads(row.pop("context_json"))
+            out.append(row)
+        return out
+
+    def get_correction(self, correction_id: int) -> dict[str, Any] | None:
+        r = self._conn.execute("SELECT * FROM corrections WHERE id = ?", (correction_id,)).fetchone()
+        if not r:
+            return None
+        row = dict(r)
+        row["context"] = json.loads(row.pop("context_json"))
+        return row
+
+    def log_intention(self, room: str, intention: str, source: str, context: dict[str, Any], ts: datetime,
+                      closed: bool = False) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO intention_log (ts, end_ts, room, intention, source, context_json) VALUES (?, ?, ?, ?, ?, ?)",
+            (_utc_iso(ts), _utc_iso(ts) if closed else None, room, intention, source, json.dumps(context)))
+        self._conn.commit()
+        return int(cur.lastrowid)
+
+    def close_intention(self, log_id: int, ts: datetime) -> None:
+        self._conn.execute("UPDATE intention_log SET end_ts = ? WHERE id = ?", (_utc_iso(ts), log_id))
+        self._conn.commit()
+
+    def load_intention_log(self, room: str, limit: int = 2000) -> list[dict[str, Any]]:
+        out = []
+        for r in self._conn.execute("SELECT * FROM intention_log WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit)):
+            row = dict(r)
+            row["context"] = json.loads(row.pop("context_json"))
+            out.append(row)
+        return out
+
+    def load_corrections(self, room: str, limit: int = 200) -> list[dict[str, Any]]:
+        out = []
+        for r in self._conn.execute("SELECT * FROM corrections WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit)):
+            row = dict(r)
+            row["context"] = json.loads(row.pop("context_json"))
+            out.append(row)
+        return out
+
     def contested_lights(self, room: str | None = None, hours: float = 24.0) -> list[dict[str, Any]]:
         """Lights something other than Flint changed recently, grouped by entity and who did it."""
         cutoff = _utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours))
@@ -280,7 +419,7 @@ class EchoStore:
             e["last_ts"] = max(e["last_ts"], r["last_ts"])
         for e in out.values():
             # A user nudging a light is fine; an automation/integration writing to it means two controllers.
-            e["fighting"] = e["by_kind"].get("automation", 0) + e["by_kind"].get("integration", 0) >= 2
+            e["fighting"] = sum(e["by_kind"].get(k, 0) for k in ("automation", "integration", "adaptive_lighting")) >= 2
         return sorted(out.values(), key=lambda e: -e["total"])
 
     # ------------------------------------------------------------------ Phase 1 traceback storage
@@ -346,6 +485,19 @@ class EchoStore:
     def load_slots(self, room: str) -> list[dict[str, Any]]:
         rows = self._conn.execute("SELECT data_json FROM slots WHERE room = ? ORDER BY slot", (room,)).fetchall()
         return [json.loads(r[0]) for r in rows]
+
+    def archive_slots(self, room: str, slots: list[dict[str, Any]]) -> None:
+        self._conn.executemany(
+            "INSERT OR REPLACE INTO slot_archive (room, slot, data_json) VALUES (?, ?, ?)",
+            [(room, s["slot"], json.dumps({k: v for k, v in s.items() if not k.startswith("_")}, separators=(",", ":")))
+             for s in slots])
+        self._conn.commit()
+
+    def load_slots_between(self, room: str, start: str, end: str) -> list[dict[str, Any]]:
+        """Five-minute slots in [start, end), local time: from the archive and the detail window alike."""
+        rows = {r[0]: r[1] for table in ("slot_archive", "slots") for r in self._conn.execute(
+            f"SELECT slot, data_json FROM {table} WHERE room = ? AND slot >= ? AND slot < ?", (room, start, end))}
+        return [json.loads(rows[k]) for k in sorted(rows)]
 
     def put_structure(self, kind: str, key: str, data: Any) -> None:
         self._conn.execute(
@@ -521,6 +673,7 @@ class EchoStore:
         "signal_events": 90,
         "foreign_writes": 30,
         "ha_history": 90,       # raw HA states: the detail window the grid is rebuilt from
+        "slot_archive": 730,    # five-minute slots after they leave the detail window
     }
 
     def apply_retention(self, policy: dict[str, int] | None = None) -> dict[str, int]:
@@ -539,6 +692,8 @@ class EchoStore:
                (SELECT entity_id, MAX(ts) FROM ha_history WHERE ts < :c GROUP BY entity_id)""",
             {"c": cutoff},
         ).rowcount
+        cutoff = (now - timedelta(days=pol["slot_archive"])).strftime("%Y-%m-%dT%H:%M")
+        deleted["slot_archive"] = self._conn.execute("DELETE FROM slot_archive WHERE slot < ?", (cutoff,)).rowcount
         self._conn.commit()
         return deleted
 

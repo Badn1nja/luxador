@@ -53,6 +53,9 @@ class HABridge:
         # brightness matching what we just sent is ours.
         self.own_user_id: str | None = None
         self._recent_cmd: dict[str, tuple[float, int]] = {}  # entity -> (monotonic time, brightness %)
+        # A bulb can report its progress all the way through a slow fade: entity -> (fade end, from %, to %)
+        self._fades: dict[str, tuple[float, int, int]] = {}
+        self._set_by: dict[str, str] = {}  # entity -> who last set its level (see classify_context, or 'lantern')
         self._on_state_change = on_state_change
         self.time_zone: str | None = None
         self.latitude: float | None = None
@@ -153,8 +156,13 @@ class HABridge:
         parent_id = ctx.get("parent_id", "")
         if ctx_id in self._own_context_ids or parent_id in self._own_context_ids:
             return True
-        if self.own_user_id and ctx.get("user_id") == self.own_user_id:
-            return True
+        if self.own_user_id and ctx.get("user_id"):
+            return ctx["user_id"] == self.own_user_id  # a known person is never us, even at a matching level
+        if is_adaptive_lighting(ctx):
+            return False
+        fade = self._fades.get(entity_id)
+        if fade and time.monotonic() < fade[0] and min(fade[1:]) - 2 <= new_bri <= max(fade[1:]) + 2:
+            return True  # on its way between where our fade started and where it's going
         recent = self._recent_cmd.get(entity_id)
         if recent and time.monotonic() - recent[0] < 15.0 and abs(recent[1] - new_bri) <= 2:
             return True
@@ -214,25 +222,36 @@ class HABridge:
         if not entity_id or not new_state:
             return
         self.states[entity_id] = new_state
-        if self._on_state_change:
-            try:
-                self._on_state_change(entity_id, new_state)
-            except Exception as exc:  # never let capture break the event loop
-                logger.warning("state capture failed for %s: %s", entity_id, exc)
-
-        if not entity_id.startswith("light.") or not self._on_external_light_change:
+        if not entity_id.startswith("light."):
+            self._capture(entity_id, new_state)
             return
 
         ctx = new_state.get("context", {}) or {}
-        ctx_id = ctx.get("id", "")
         new_bri = _extract_bri_pct(new_state)
-        if self.is_own_change(entity_id, ctx, new_bri):
-            return  # Initiated by Flint itself
-
         old_bri = _extract_bri_pct(old_state) if old_state else new_bri
-        if new_bri != old_bri:
-            kind, actor = classify_context(ctx)
-            self._on_external_light_change(entity_id, old_bri, new_bri, kind, actor, ctx_id)
+        own = self.is_own_change(entity_id, ctx, new_bri)
+        kind, actor = classify_context(ctx)
+        # A bulb dropping off the network or coming back isn't anyone's decision
+        dropout = any((s or {}).get("state") in ("unavailable", "unknown") for s in (old_state, new_state))
+        if dropout:
+            self._set_by.pop(entity_id, None)
+        elif abs(new_bri - old_bri) > 2 or (new_bri == 0) != (old_bri == 0):
+            # Smaller moves are the bulb rounding its own report: the level still belongs to whoever set it
+            self._set_by[entity_id] = "lantern" if own else kind
+        by = self._set_by.get(entity_id)
+        self._capture(entity_id, {**new_state, "_by": by} if by else new_state)
+
+        if own or dropout or new_bri == old_bri or not self._on_external_light_change:
+            return
+        self._on_external_light_change(entity_id, old_bri, new_bri, kind, actor, ctx.get("id", ""))
+
+    def _capture(self, entity_id: str, state: dict[str, Any]) -> None:
+        if not self._on_state_change:
+            return
+        try:
+            self._on_state_change(entity_id, state)
+        except Exception as exc:  # never let capture break the event loop
+            logger.warning("state capture failed for %s: %s", entity_id, exc)
 
     async def apply_role(self, eval_role: RoleEvaluation, transition_seconds: int = 3) -> list[dict[str, Any]]:
         """Dispatch capability-safe light service calls (or dry-run log payloads)."""
@@ -285,6 +304,8 @@ class HABridge:
             if not self.dry_run and self.configured:
                 sent_bri = int(payload.get("brightness_pct", 100)) if service == "turn_on" else 0
                 self._recent_cmd[entity_id] = (time.monotonic(), sent_bri)
+                self._fades[entity_id] = (time.monotonic() + float(payload.get("transition", 0)) + 15.0,
+                                          _extract_bri_pct(st), sent_bri)
                 await self._call_service("light", service, payload)
 
         return commands
@@ -312,13 +333,21 @@ class HABridge:
                 logger.error("Service call %s.%s failed: %s", domain, service, exc)
 
 
+def is_adaptive_lighting(ctx: dict[str, Any]) -> bool:
+    """Adaptive Lighting marks the context id of everything it does with ':al:'."""
+    return ":al:" in str(ctx.get("id") or "")
+
+
 def classify_context(ctx: dict[str, Any]) -> tuple[str, str]:
     """Who changed a light, from HA's context.
 
+    adaptive_lighting -> the Adaptive Lighting integration (checked first: it can carry a parent or user too)
     user        -> a person in the HA UI/app (context.user_id set)
     automation  -> an automation/script/integration reacting to something (context.parent_id set)
     integration -> no user, no parent: a physical switch/remote, or an add-on/integration calling directly
     """
+    if is_adaptive_lighting(ctx):
+        return "adaptive_lighting", "adaptive_lighting"
     if ctx.get("user_id"):
         return "user", f"ha_user:{ctx.get('user_id')}"
     if ctx.get("parent_id"):
