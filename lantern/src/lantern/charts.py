@@ -66,7 +66,14 @@ class Charts:
 
     # ---- planned
     def plan(self, t: datetime, slot: dict[str, Any] | None = None) -> float | None:
-        return max(self.levels(t, slot).values(), default=None)
+        """The room's brightest light if you were in it."""
+        return max(self._if_in(t, slot).values(), default=None)
+
+    def _if_in(self, t: datetime, slot: dict[str, Any] | None) -> dict[str, float]:
+        """Each light if you were in. Not seen in any zone? Then as if you were in all of them."""
+        if not (slot or {}).get("zones"):
+            slot = {**(slot or {}), "zones": list(self.rcfg.presence.zones)}
+        return self.levels(t, slot)
 
     def levels(self, t: datetime, slot: dict[str, Any] | None = None) -> dict[str, float]:
         """What the curve would give each light at that moment. Empty when there's nothing to go on."""
@@ -104,13 +111,16 @@ class Charts:
         lo, hi = f"{start}T00:00", f"{end + timedelta(days=1)}T00:00"
         by = {s["slot"]: s for s in self.rt.echo.load_slots_between(self.room, lo, hi)}
         corrs = [c for c in self.rt.echo.corrections_between(self.room, lo, hi) if not self.light or c["role"] == self.light]
-        out = [self._day(start + timedelta(days=k), step, by, corrs) for k in range(count)]
+        each = Charts(self.rt, self.room, every=True) if count == 1 and not self.light else None
+        out = [self._day(start + timedelta(days=k), step, by, corrs, each) for k in range(count)]
         self._intentions(out, lo, hi)
         return {"room": self.room, "light": self.light, "step": step, "days": out, "stats": self._stats(out, step),
                 "last": max(by, default=None)}
 
-    def _day(self, d: date, step: int, by: dict[str, dict], corrs: list[dict]) -> dict[str, Any]:
+    def _day(self, d: date, step: int, by: dict[str, dict], corrs: list[dict], each: "Charts | None" = None) -> dict[str, Any]:
+        """One day in steps. `each` adds a row for every light, plain on/off ones included."""
         base = datetime(d.year, d.month, d.day)
+        rows: dict[str, dict[str, list]] = {r: {"actual": [], "plan": []} for r in (each.roles if each else [])}
         cols: dict[str, list] = {k: [] for k in ("actual", "plan", "lux", "occupied")}
         for m in range(0, 1440, step):
             t = base + timedelta(minutes=m)
@@ -119,18 +129,30 @@ class Charts:
             cols["actual"].append(_mean([self._actual(s) for s in group]))
             cols["lux"].append(_mean([s.get("lux_in") for s in group]))
             cols["occupied"].append(_any([s.get("occupied") for s in group]))
-            cols["plan"].append(self.plan(t, group[0] if group else None))
+            levels = (each or self)._if_in(t, group[0] if group else None)
+            cols["plan"].append(max((v for r, v in levels.items() if r in self.roles), default=None))
+            for r, row in rows.items():
+                row["actual"].append(_mean([(s.get("lights") or {}).get(r) for s in group]))
+                row["plan"].append(levels.get(r))
         key = d.isoformat()
         changes = [{"minute": int(c["context"]["local"][11:13]) * 60 + int(c["context"]["local"][14:16]),
                     "role": c["role"], "from": c["from_pct"], "to": c["to_pct"],
                     "who": "someone in Home Assistant" if c["kind"] == "user" else "a wall switch or other device"}
                    for c in corrs if c["context"]["local"][:10] == key]
-        return {"date": key, **cols, "changes": sorted(changes, key=lambda c: c["minute"]), "intentions": []}
+        sun = self._sun(d)
+        return {"date": key, **cols, "changes": sorted(changes, key=lambda c: c["minute"]), "intentions": [],
+                "lights": [{"light": r, **row} for r, row in rows.items()],
+                "sunrise": sun.get("sunrise"), "sunset": sun.get("sunset")}
+
+    def _sun(self, d: date) -> dict[str, Any]:
+        model = self.rt.seasonal_model()
+        days = model.table(d.year)["days"] if model.located else []
+        return next((x for x in days if x["date"] == d.isoformat()), {})
 
     def _intentions(self, days: list[dict[str, Any]], lo: str, hi: str) -> None:
         tz = self.rt.datalab.tz()
         now = datetime.now(tz).replace(tzinfo=None)
-        names = {i.id: i.name for i in self.rt.intentions.all()} | {"normal": "Normal"}
+        names = {i.id: i.name for i in self.rt.intentions.all()} | {"normal": "Just the curve"}
         local = lambda iso: datetime.fromisoformat(iso).astimezone(tz).replace(tzinfo=None)  # noqa: E731
         first, last = datetime.fromisoformat(lo), datetime.fromisoformat(hi)
         for e in self.rt.echo.load_intention_log(self.room, limit=5000):
@@ -144,7 +166,7 @@ class Charts:
                 m0, m1 = ((x - d0).total_seconds() / 60 for x in (a, b))
                 if m1 > 0 and m0 < 1440:
                     d["intentions"].append({"from": max(0, round(m0)), "to": min(1440, round(m1)),
-                                            "name": names.get(e["intention"], e["intention"])})
+                                            "name": names.get(e["intention"], e["intention"].replace("_", " ").capitalize())})
         for d in days:
             d["intentions"].sort(key=lambda x: x["from"])
 

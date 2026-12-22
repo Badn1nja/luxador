@@ -6,6 +6,7 @@ See docs/phase1-data.md for the design. Everything here is read-only with respec
 from __future__ import annotations
 
 import json
+import math
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -24,6 +25,9 @@ SLEEP_MIN_SLOTS = 36  # 3 h
 WAKE_SLOTS = 6  # 30 min
 _ON_WORDS = {"on", "home", "detected", "occupied", "open", "true"}
 _KEEP_ATTRS = ("brightness", "color_temp_kelvin", "rgb_color", "elevation")
+# A light sensor that goes quiet leaves its last reading behind. Darkness really can sit still all night, but a lit
+# room never reads exactly the same for hours: past this, the reading is old news and the sun decides instead.
+LUX_DARK, LUX_HOLD, LUX_DARK_HOLD = 5.0, timedelta(hours=3), timedelta(hours=24)
 
 # --------------------------------------------------------------------------- time helpers
 
@@ -149,6 +153,14 @@ class Series:
         i = self.idx(t)
         return (self.states[i], self.attrs[i]) if i >= 0 else (None, {})
 
+    def lux_at(self, t: datetime) -> float | None:
+        """The light sensor's reading, or None if it wasn't reporting or has been silent too long to believe."""
+        i = self.idx(t)
+        v = _num(self.states[i]) if i >= 0 else None
+        if v is None or not math.isfinite(v) or v < 0:
+            return None
+        return v if t - self.times[i] <= (LUX_DARK_HOLD if v <= LUX_DARK else LUX_HOLD) else None
+
     def any_on(self, start: datetime, end: datetime) -> bool | None:
         """Was the entity on at any point in [start, end)? None if it was never known in that window."""
         i = self.idx(start)
@@ -236,8 +248,8 @@ def build_slots(
             "minute_of_day": t.hour * 60 + t.minute,
             "weekday": t.weekday(),
             "daytype": "weekend" if t.weekday() >= 5 else "weekday",
-            "lux_in": _num(at(ents.lux_in)[0]),
-            "lux_out": _num(at(ents.lux_out)[0]),
+            "lux_in": series[ents.lux_in].lux_at(mid) if ents.lux_in in series else None,
+            "lux_out": series[ents.lux_out].lux_at(mid) if ents.lux_out in series else None,
             "sun_elev": sun_elev,
             "occupied": occupied,
             "zones": [z for z, v in zones.items() if v],
@@ -524,6 +536,7 @@ class DataLab:
         self.status: dict[str, Any] = {"state": "idle"}
         self._last_capture: dict[str, tuple[float, float | None]] = {}
         self._last_light: dict[str, tuple[str, str]] = {}
+        self.on_rebuilt: Callable[[str], None] = lambda room: None
 
     # ---- config
     def tz(self) -> tzinfo:
@@ -644,6 +657,7 @@ class DataLab:
         self.store.save_model(room, "states", json.dumps(state_model))
         cov = coverage(slots)
         cov["states"] = state_model.get("k", 0)
+        self.on_rebuilt(room)
         return cov
 
     def states(self, room: str) -> dict[str, Any]:
@@ -794,7 +808,7 @@ class DataLab:
                "zones": [z for z, on in (zones or {}).items() if on], "_since_active": since_active_min}
         sid = assign_state(model, ctx)
         st = next((x for x in model["states"] if x["id"] == sid), None)
-        return {k: st.get(k) for k in ("id", "name", "description", "intent", "lights", "links")} if st else None
+        return {k: st.get(k) for k in ("id", "name", "description", "intent", "lights", "links", "keys")} if st else None
 
     def summary(self, room: str) -> dict[str, Any]:
         slots = self.store.load_slots(room)

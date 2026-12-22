@@ -66,7 +66,7 @@ Two honest tools, no hidden model:
 Removed in v0.7: the separate intent model (naive Bayes), arbitration/`intents.yaml`, user intent labels, and
 Gemini's hardcoded "Relaxing/Working" guesses. Four answers to one question became one.
 
-## What gets graphed (Data page tab)
+## What gets graphed (Charts and States)
 
 1. **What goes together** (table, see 1.4).
 1. **Light traceback heatmap:** hour × weekday, median brightness of the brightest role.
@@ -115,7 +115,7 @@ Measured on a simulated month of live running, one room: the old 5-second tick l
 | `seasonal` (week × hour × daytype sums), `lts_hourly` | forever, about 1 MB per room |
 
 Slots that age out of the detail window are archived whole and folded into `seasonal` exactly once. The database is compacted weekly.
-More › Data has a Storage card with live sizes.
+Setup › History shows how much space it takes.
 
 ## The yearly model
 
@@ -133,24 +133,15 @@ against (and learned from) what you actually did.
 
 ## Learned patterns
 
-**More › Patterns** has a keyboard-first, terminal-style page over the learned patterns (the evidence behind *Setup › States*):
-
-| Key | Does |
-|---|---|
-| `↑↓` / `j k` | select a state (its dataset shows on the right: hour, weekday, sun, indoor lux, recent days) |
-| `space`, then `m` | mark states, then merge them; `u` splits a merged state again |
-| `n` | name the state |
-| `1-9` | pick a bulb (light group) |
-| `l` `p` `o` `i` | set that bulb's mode in this state: **learned** (default), **pinned** (fixed % and optional K), **off**, **ignore** (hands off) |
-| `x` | lock / unlock that bulb's setting |
-
-Names, merges and bulb links are keyed to the states' centres in context space (not their numbers), so they
-survive every rebuild and retrain. Links are stored now and used by the resolver in Phase 3.
+Patterns are the raw evidence; **States** shows what they add up to. Patterns that are one habit are joined into one state,
+and *What goes together* on the same page lists the signals behind them. Names, merges and levels fixed in an older version
+are keyed to a pattern's centre in context space (not its number), so they survive every rebuild. A level fixed that way
+still applies, and its state has a button to remove it.
 
 ## Locks: tunable, not a black box
 
 * **Seasonal lift** is tunable live on Tune, in the year card (sliders, saved in the database, over
   `settings.yaml`), with the arithmetic for today shown underneath.
-* Every lift setting and every bulb link has a 🔒. A locked value can't be changed (not by a slider, a reset,
+* The curve, each light and the seasonal settings have a **Keep these as they are** switch. A locked value can't be changed (not by a slider, a reset,
   or any future auto-tuning) until it is unlocked. Future inference only proposes changes to
   unlocked values and says why.

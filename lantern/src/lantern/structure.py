@@ -34,6 +34,17 @@ def slug(text: str) -> str:
     return (s or "x")[:40]
 
 
+def light_name(entity: str, states: dict[str, dict[str, Any]] | None = None, room: str = "") -> str:
+    """What to call a light: its Home Assistant name, without the room's own name in front."""
+    known = ((states or {}).get(entity) or {}).get("attributes") or {}
+    s = slug(known.get("friendly_name") or entity.split(".", 1)[-1])
+    return s.removeprefix(f"{slug(room)}_") if room and known.get("friendly_name") else s
+
+
+def _say(name: str) -> str:
+    return "the whole room" if name == "room" else name.replace("_", " ")
+
+
 class StructureError(ValueError):
     pass
 
@@ -145,7 +156,7 @@ class Structure:
                  lux_sensor: str | None = None, media_sensors: list[str] | None = None,
                  zones: dict[str, dict[str, Any]] | None = None) -> RoomConfig:
         if room in self.rooms_raw():
-            raise StructureError(f"room {room!r} already exists")
+            raise StructureError(f"There's already a room called {_say(room)}")
         raw = {
             "room": room,
             "friendly_name": friendly_name or room,
@@ -154,13 +165,13 @@ class Structure:
             "media_sensors": [e for e in (media_sensors or []) if e],
             "bulbs": {g: list(e) for g, e in lights.items()},
         }
-        return self.save_room(raw, f"added room {friendly_name or room}")
+        return self.save_room(raw, f"Added {friendly_name or room}")
 
     def remove_room(self, room: str) -> None:
         if room not in self.rooms_raw():
             raise KeyError(room)
         self.echo.delete_structure(ROOM_KIND, room)
-        self._log(room, "removed room (its lights are hands-off now; history kept)")
+        self._log(room, "Removed this room; its lights were left as they were")
 
     def update_room(self, room: str, **fields: Any) -> RoomConfig:
         raw = self.room_raw(room)
@@ -173,7 +184,7 @@ class Structure:
             raw.setdefault("presence", {})["sensors"] = list(fields["presence"])
         if fields.get("clear_delay_seconds") is not None:
             raw.setdefault("presence", {})["clear_delay_seconds"] = int(fields["clear_delay_seconds"])
-        return self.save_room(raw, "changed room settings")
+        return self.save_room(raw, "Changed the room's setup")
 
     # ------------------------------------------------------------------ zones
     def add_zone(self, room: str, name: str, presence: list[str] | None = None, lights: list[str] | None = None,
@@ -181,12 +192,12 @@ class Structure:
         raw = self.room_raw(room)
         zones = raw.setdefault("presence", {}).setdefault("zones", {})
         if name in zones:
-            raise StructureError(f"zone {name!r} already exists")
+            raise StructureError(f"There's already a spot called {_say(name)}")
         for z in zones.values():  # a light moves into the new zone
             z["lights"] = [l for l in (z.get("lights") or []) if l not in (lights or [])]
         zones[name] = {"presence": list(presence or []), "lights": list(lights or []), "signals": {},
                        "mode": mode or ("own" if presence else "join")}
-        return self.save_room(raw, f"added zone {name}")
+        return self.save_room(raw, f"Added the spot {_say(name)}")
 
     def update_zone(self, room: str, name: str, **fields: Any) -> RoomConfig:
         raw = self.room_raw(room)
@@ -207,7 +218,7 @@ class Structure:
                 if other_name != name:
                     other["lights"] = [l for l in (other.get("lights") or []) if l not in fields["lights"]]
             z["lights"] = list(fields["lights"])
-        return self.save_room(raw, f"changed zone {name}")
+        return self.save_room(raw, f"Changed the spot {_say(name)}")
 
     def move_light(self, room: str, light: str, to_zone: str) -> RoomConfig:
         """Give a light group to a zone ('room' = the room's general zone)."""
@@ -221,7 +232,7 @@ class Structure:
             z["lights"] = [l for l in (z.get("lights") or []) if l != light]
         if to_zone != "room":
             zones[to_zone].setdefault("lights", []).append(light)
-        return self.save_room(raw, f"{light} now belongs to {to_zone}")
+        return self.save_room(raw, f"{_say(light)} now belongs to {_say(to_zone)}")
 
     def remove_zone(self, room: str, name: str) -> RoomConfig:
         raw = self.room_raw(room)
@@ -229,16 +240,17 @@ class Structure:
         if name not in zones:
             raise KeyError(name)
         del zones[name]  # its lights fall back to the room zone
-        return self.save_room(raw, f"removed zone {name} (its lights now follow the room)")
+        return self.save_room(raw, f"Removed the spot {_say(name)}; its lights now follow the room")
 
     # ------------------------------------------------------------------ light groups
-    def add_light(self, room: str, entity: str, name: str | None = None, zone: str = "room") -> RoomConfig:
+    def add_light(self, room: str, entity: str, name: str | None = None, zone: str = "room",
+                  states: dict[str, dict[str, Any]] | None = None) -> RoomConfig:
         """Attach one light entity to a room as its own light group, owned by a zone (or the room itself)."""
         if not entity.startswith("light."):
             raise StructureError("only light.* entities can be added as lights")
         raw = self.room_raw(room)
         bulbs = raw.setdefault("bulbs", {})
-        group = slug(name or entity.split(".", 1)[1])
+        group = slug(name) if name else light_name(entity, states, raw.get("friendly_name") or room)
         base, n = group, 2
         while group in bulbs:
             group, n = f"{base}_{n}", n + 1
@@ -248,7 +260,7 @@ class Structure:
             if zone not in zones:
                 raise StructureError(f"unknown zone {zone!r}")
             zones[zone].setdefault("lights", []).append(group)
-        return self.save_room(raw, f"added light {entity} as {group}")
+        return self.save_room(raw, f"Added the light {_say(group)}")
 
     def remove_light(self, room: str, group: str) -> RoomConfig:
         raw = self.room_raw(room)
@@ -258,7 +270,7 @@ class Structure:
         del bulbs[group]
         for z in ((raw.get("presence") or {}).get("zones") or {}).values():
             z["lights"] = [l for l in (z.get("lights") or []) if l != group]
-        return self.save_room(raw, f"removed light group {group}")
+        return self.save_room(raw, f"Removed the light {_say(group)}")
 
     def merge_lights(self, room: str, groups: list[str], new_name: str | None = None) -> RoomConfig:
         raw = self.room_raw(room)
@@ -267,7 +279,7 @@ class Structure:
             raise StructureError("pick at least two existing light groups")
         name = new_name or groups[0]
         if name in bulbs and name not in groups:
-            raise StructureError(f"a light group called {name!r} already exists")
+            raise StructureError(f"There's already a light called {_say(name)}")
         entities = [e for g in groups for e in bulbs[g]]
         zones = (raw.get("presence") or {}).get("zones") or {}
         owner = next((z for z, zr in zones.items() if any(g in (zr.get("lights") or []) for g in groups)), None)
@@ -278,9 +290,9 @@ class Structure:
             zr["lights"] = [l for l in (zr.get("lights") or []) if l not in groups]
         if owner:
             zones[owner]["lights"].append(name)
-        return self.save_room(raw, f"merged {', '.join(groups)} into {name}")
+        return self.save_room(raw, f"Merged {', '.join(map(_say, groups))} into {_say(name)}")
 
-    def split_lights(self, room: str, group: str) -> RoomConfig:
+    def split_lights(self, room: str, group: str, states: dict[str, dict[str, Any]] | None = None) -> RoomConfig:
         raw = self.room_raw(room)
         bulbs = raw.get("bulbs") or {}
         if group not in bulbs or len(bulbs[group]) < 2:
@@ -289,14 +301,14 @@ class Structure:
         owner = next((z for z, zr in zones.items() if group in (zr.get("lights") or [])), None)
         new = {}
         for e in bulbs.pop(group):
-            n = slug(e.split(".", 1)[-1])
+            n = light_name(e, states, raw.get("friendly_name") or room)
             while n in bulbs or n in new:
                 n += "_2"
             new[n] = [e]
         bulbs.update(new)
         if owner:
             zones[owner]["lights"] = [l for l in zones[owner]["lights"] if l != group] + list(new)
-        return self.save_room(raw, f"split {group} into {', '.join(new)}")
+        return self.save_room(raw, f"Split {_say(group)} into {', '.join(map(_say, new))}")
 
 
 # ---------------------------------------------------------------------- proposals from Home Assistant
@@ -309,7 +321,7 @@ def propose_room(area_name: str, entities: dict[str, list[str]], states: dict[st
         rid += "_2"
     lights: dict[str, list[str]] = {}
     for e in entities.get("lights", []):
-        n = slug(e.split(".", 1)[1])
+        n = light_name(e, states, area_name)
         while n in lights:
             n += "_2"
         lights[n] = [e]

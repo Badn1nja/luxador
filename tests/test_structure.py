@@ -4,10 +4,11 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from test_history_groundwork import client  # noqa: F401  (fixture)
 
 from lantern.echo import EchoStore
 from lantern.house import area_entities
-from lantern.structure import Structure, StructureError, propose_room
+from lantern.structure import Structure, StructureError, light_name, propose_room
 
 CFG = Path(__file__).resolve().parent.parent / "lantern" / "src" / "config"
 
@@ -34,7 +35,7 @@ def test_rooms_add_remove_and_lights_belong_to_one_room(st):
     assert cfg.lux_sensor == "sensor.bed_lux" and cfg.bulbs == {"bedside": ["light.bedside"]}
     with pytest.raises(StructureError, match="already belong to room"):
         st.add_room("hall", "Hall", {"x": ["light.shoelight_light"]}, [])
-    with pytest.raises(StructureError, match="already exists"):
+    with pytest.raises(StructureError, match="already a room called"):
         st.add_room("bedroom", "Again", {}, [])
     with pytest.raises(StructureError, match="room id"):
         st.add_room("Bad Name!", "", {}, [])
@@ -124,8 +125,9 @@ def test_day_chart_endpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(lux_main, "CONFIG_DIR", cfg)
     with TestClient(lux_main.app) as c:
         d = c.get("/api/rooms/lounge/day").json()
-        assert len(d["points"]) == 96 and {"sun", "gate", "light", "room_lux_pct"} <= set(d["points"][0])
-        assert max(p["gate"] for p in d["points"]) > 50 and min(p["gate"] for p in d["points"]) == 0  # night closes, day opens
+        assert len(d["points"]) == 96 and {"sun_elev", "lux", "usual", "light", "top"} <= set(d["points"][0])
+        top = [p["top"] for p in d["points"]]
+        assert top[48] == 100 and top[1] == top[93] == 35 and d["rhythm"] is None and not d["learned"]["ok"]
 
 
 def test_lights_attach_and_detach(st):
@@ -136,3 +138,23 @@ def test_lights_attach_and_detach(st):
     with pytest.raises(StructureError, match="unknown zone"):
         st.add_light("lounge", "light.x", zone="nope")
     assert "new_lamp" not in st.remove_light("lounge", "new_lamp").bulbs
+
+
+def test_a_light_with_its_own_settings_can_be_merged_or_removed(client):  # noqa: F811
+    """Settings from the room's file for a light that's gone must not take the whole house's settings down with it."""
+    assert client.get("/api/house/model").json()["model"]["rooms"]["lounge"]["lights"]["shoelight"]["scale"] == 0.6
+    assert client.post("/api/house/rooms/lounge/lights/merge", json={"groups": ["shoelight", "loungetv"], "name": "glow"}).status_code == 200
+    house = client.get("/api/house/model").json()
+    assert house["errors"] == [] and set(house["model"]["rooms"]["lounge"]["lights"]) == {
+        "overhead", "mb_desk", "kwn_desk", "kw_desk_led", "glow"}
+    assert client.delete("/api/house/rooms/lounge/lights/overhead").status_code == 200
+    assert client.get("/api/house/model").json()["errors"] == []
+
+
+def test_lights_are_called_what_home_assistant_calls_them():
+    states = {"light.0x00a4": {"attributes": {"friendly_name": "Bedroom Bedside Lamp"}}}
+    assert light_name("light.0x00a4", states, "Bedroom") == "bedside_lamp"
+    assert light_name("light.0x00a4", states, "Hall") == "bedroom_bedside_lamp"
+    assert light_name("light.bedroom_strip", {}, "Bedroom") == "bedroom_strip"
+    out = propose_room("Bedroom", {"lights": ["light.0x00a4"]}, states, set())
+    assert out["lights"] == {"bedside_lamp": ["light.0x00a4"]}

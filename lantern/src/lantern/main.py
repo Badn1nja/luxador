@@ -9,6 +9,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import uvicorn
@@ -20,16 +21,17 @@ from pydantic import BaseModel
 from .datalab import RANGES, DataLab
 from .resolver import standard_darkness
 from .seasonal import sun_elevation
-from .states import keys_match
 from .standard import (
     SOFT_START_SECONDS,
     STANDARD_VERSION,
     HouseModel,
     LightSettings,
+    brightest,
     build_house,
     curve_points,
     deep_merge,
     locked_hits,
+    night_lid,
     paths_in,
     suggest_thresholds,
 )
@@ -43,7 +45,9 @@ from .echo import EchoStore
 from .intentions import DAYS as WEEKDAYS
 from .intentions import IntentionEngine, IntentionError
 from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs
-from .found import MAX_SHOWN, Found, pick
+from .found import Found
+from .rhythm import Shape
+from .room_states import RoomStates, StateEdit, StateRef
 from .readings import Readings, combine_media, number
 from .structure import Structure, StructureError, propose_room
 from .presence import PresenceSnapshot, PresenceTracker
@@ -116,6 +120,19 @@ def _load_settings() -> dict[str, Any]:
     }
 
 
+def plain_why(breakdown: dict[str, Any]) -> str:
+    """One short line for the log: what decided a light's level, from the engine's own steps."""
+    steps = {t["stage"]: t for t in breakdown.get("trace") or []}
+    if "darkness" not in steps:
+        return breakdown["rule_matched"]
+    dark = steps["darkness"]["out"] or 0
+    bits = [f"someone's in and it's {dark:.0%} dark" if dark > 0 else "bright enough without it"]
+    bits += [steps[s]["note"] for s in ("intention", "manual", "pins") if s in steps]
+    if dark > 0 and "night" in steps.get("curve", {}).get("note", ""):
+        bits.append(steps["curve"]["note"].split(", ", 1)[-1])
+    return ", ".join(bits)
+
+
 class EngineRuntime:
     """Holds live loaded configs, active punches, Luxie DB, and HA bridge."""
 
@@ -153,7 +170,10 @@ class EngineRuntime:
         self._live_state_cache: dict[str, dict[str, Any] | None] = {}
         self.last_datalab_rebuild: datetime | None = None
         self.darkness_ema: dict[str, tuple[float, datetime]] = {}
-        self.found = Found(self)  # states found in the history
+        self.found = Found(self)  # states seen in the history
+        self.states = RoomStates(self)
+        self.shape = Shape(self)
+        self.datalab.on_rebuilt = self.states.refresh
         self.light_learned: dict[str, tuple[Any, dict[str, Any]]] = {}  # room -> (history stamp, what Readings learned)
         self.on_dates: dict[tuple[str, str], str] = {}
         self.last_vacuum: datetime | None = None
@@ -183,9 +203,9 @@ class EngineRuntime:
                 expected = self.last_applied_bri.get((rname, role), 0)
                 delta = float(new_bri - expected)
                 if kind in ("automation", "adaptive_lighting") or self.bridge.dry_run:
-                    why = ("dry-run: bulbs aren't ours yet, not learned" if self.bridge.dry_run
-                           else "another automation is driving this light; not learned, disable it for this light")
-                    self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, f"Foreign change ({kind}): {why}",
+                    why = ("noticed; in dry run Lantern only watches" if self.bridge.dry_run
+                           else "something else is driving this light too, so nothing is learned from it")
+                    self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, why,
                                                 entity_id=entity_id, ts=now)
                     continue
                 if abs(delta) >= 3:
@@ -227,19 +247,17 @@ class EngineRuntime:
     def step_intention(self, room: str) -> bool:
         try:
             inp = self.current_inputs(room)
-            return self.intentions.step(room, inp.occupied, inp.media_state, inp.entity_states, self.situation(room))
+            seen = self.found.now(room) if any(i.auto for i in self.intentions.here(room)) else None
+            return self.intentions.step(room, inp.occupied, inp.media_state, inp.entity_states, self.situation(room),
+                                        looks_like=(seen or {}).get("id"))
         except Exception as exc:  # never let an intention stop the lights
             logger.warning("intention for %s failed: %s", room, exc)
             return False
 
-    def set_intention(self, room: str, iid: str | None) -> None:
-        self.intentions.choose(room, iid)
-        self.after_choice(room, (self.intentions.get(iid).name if iid and iid != "normal" else iid) or "automatic")
-
     def after_choice(self, room: str, name: str) -> None:
         # The nudge that led here is what the intention now stands for: keeping both would count it twice
         self.punches.pop(room, None)
-        self.echo.log_causal_event(room, "(intention)", 0, 0, "you", f"intention: {name}")
+        self.echo.log_causal_event(room, "(states)", 0, 0, "you", f"State: {name}")
         self.step_intention(room)
 
     def reload(self) -> None:
@@ -457,7 +475,7 @@ class EngineRuntime:
         bedtime = bool(rcfg.bedtime_entity) and states.get(rcfg.bedtime_entity or "", {}).get("state") == "on"
         unavailable = [s.key for s in snap.signals if not s.available]
         if unavailable:
-            warnings.append(f"Signals unavailable: {', '.join(unavailable)}")
+            warnings.append(f"Not reporting: {', '.join(k.replace('.', ' ').replace('_', ' ') for k in unavailable)}")
         st = self._compute_live_state(room_name, snap.occupied, media, zones)
         return RoomInputs(
             occupied=snap.occupied,
@@ -582,7 +600,7 @@ class EngineRuntime:
             from_bri=from_bri,
             to_bri=to_bri,
             actor=actor,
-            reason=f"Manual change {delta_pct:+.0f}% (decays over {rcfg.punch_half_life_minutes:.0f} min)",
+            reason=f"changed by hand, {delta_pct:+.0f}%; it wears off over time",
             breakdown=role_after["breakdown"] if role_after else {},
             ts=now,
         )
@@ -612,14 +630,14 @@ class EngineRuntime:
                 prev_bri = self.last_applied_bri.get((rname, role))
                 new_bri = r_dict["brightness_pct"]
                 # Log real moves only: on/off, or a change of 2 %+ (target_lux jitter would flood the audit log)
-                if prev_bri is None or (prev_bri == 0) != (new_bri == 0) or abs(new_bri - prev_bri) >= 2:
+                if prev_bri is not None and ((prev_bri == 0) != (new_bri == 0) or abs(new_bri - prev_bri) >= 2):
                     self.echo.log_causal_event(
                         room=rname,
                         role=role,
-                        from_bri=prev_bri if prev_bri is not None else new_bri,
+                        from_bri=prev_bri,
                         to_bri=new_bri,
                         actor="flint",
-                        reason=r_dict["breakdown"]["rule_matched"],
+                        reason=plain_why(r_dict["breakdown"]),
                         breakdown=r_dict["breakdown"],
                         ts=now,
                     )
@@ -749,6 +767,11 @@ async def get_overview() -> dict[str, Any]:
             "warnings": inp.get("warnings", []),
             "active_roles": active_roles,
             "total_roles": len(ev["roles"]),
+            "level": max((r["brightness_pct"] for r in ev["roles"].values()), default=0),
+            "on_now": sum(any((runtime.bridge.states.get(e) or {}).get("state") == "on" for e in ents)
+                          for ents in runtime.rooms[rname].bulbs.values()) if runtime.live else None,
+            "state": runtime.states.now(rname),
+            "shape": runtime.shape.offer(rname),
         })
     return {
         "rooms": room_cards,
@@ -806,19 +829,6 @@ async def get_luxie_logs(room_name: str, limit: int = 50) -> dict[str, Any]:
     return {"causal_logs": runtime.echo.get_causal_logs(room_name, limit=limit)}
 
 
-class IntentionBody(BaseModel):
-    name: str | None = None
-    scale: float | None = None
-    kelvin_offset: int | None = None
-    off: dict[str, list[str]] | None = None
-    levels: dict[str, dict[str, float]] | None = None  # room -> light -> its own share
-    triggers: list[dict[str, Any]] | None = None
-
-
-class IntentionChoice(BaseModel):
-    id: str | None = None  # an intention, "normal", or null for automatic
-
-
 class GuessAnswer(BaseModel):
     yes: bool
     name: str | None = None  # needed to name a new one
@@ -829,58 +839,77 @@ class SuggestionAnswer(BaseModel):
     light: str | None = None  # when it's about one light's own share
 
 
-class FoundAnswer(BaseModel):
-    key: list[float]          # which one, by where it sits: numbers change when the history is rebuilt
-    id: str | None = None     # it's part of a state you already have...
-    name: str | None = None   # ...or a new one; neither = it isn't anything
+class RememberBody(BaseModel):
+    name: str
 
 
-@app.get("/api/intentions")
-async def intentions_list() -> dict[str, Any]:
-    assert runtime is not None
-    return {"intentions": [i.model_dump() for i in runtime.intentions.all()], "weekdays": WEEKDAYS}
+class DayBody(BaseModel):
+    """The room's own brightest level for each hour. Send one of these."""
+    rhythm: list[float] | None = None
+    learned: bool = False      # use the shape learned from the history
+    night: bool = False        # use the learned night times
+    flat: bool = False         # back to one level all day
+    dismiss: bool = False      # don't offer it again
 
 
-@app.put("/api/intentions/{iid}")
-async def intention_save(iid: str, body: IntentionBody) -> dict[str, Any]:
-    assert runtime is not None
-    try:
-        runtime.intentions.save(iid, body.model_dump())
-    except IntentionError as exc:
-        raise HTTPException(400, str(exc))
-    return await intentions_list()
-
-
-@app.delete("/api/intentions/{iid}")
-async def intention_remove(iid: str) -> dict[str, Any]:
-    assert runtime is not None
+@app.delete("/api/rooms/{room_name}/states/{iid}")
+async def room_state_forget(room_name: str, iid: str) -> dict[str, Any]:
+    """Forget what you changed about a state. If it's in the history it goes back to how it was found."""
+    _room_or_404(room_name)
     try:
         runtime.intentions.remove(iid)
     except KeyError:
-        raise HTTPException(404, f"Unknown intention: {iid}")
+        raise HTTPException(404, f"Unknown state: {iid}")
     for room in runtime.rooms:
         runtime.step_intention(room)
-    return await intentions_list()
+    return runtime.states.page(room_name)
 
 
-@app.get("/api/rooms/{room_name}/intention")
-async def room_intention(room_name: str) -> dict[str, Any]:
-    """What this room is doing and why, what the guess engine would like to know, and what Luxie suggests."""
+@app.get("/api/rooms/{room_name}/states")
+async def room_states(room_name: str) -> dict[str, Any]:
+    """The room's states, worked out from its history, with anything you've said about them."""
     _room_or_404(room_name)
-    e = runtime.intentions
-    return {"active": e.active(room_name), "question": e.question(room_name), "suggestions": e.suggestions(room_name),
-            "found": len(runtime.found.all(room_name)),
-            "options": [{"id": i.id, "name": i.name} for i in e.all()]}
+    return {**runtime.states.page(room_name), "weekdays": WEEKDAYS}
 
 
-@app.post("/api/rooms/{room_name}/intention")
-async def room_intention_choose(room_name: str, req: IntentionChoice) -> dict[str, Any]:
+@app.post("/api/rooms/{room_name}/states")
+async def room_state_edit(room_name: str, body: StateEdit) -> dict[str, Any]:
     _room_or_404(room_name)
+    _states(runtime.states.edit, room_name, body)
+    return await room_states(room_name)
+
+
+@app.post("/api/rooms/{room_name}/states/remember")
+async def room_state_remember(room_name: str, body: RememberBody) -> dict[str, Any]:
+    _room_or_404(room_name)
+    _states(runtime.states.remember, room_name, body.name)
+    return await room_states(room_name)
+
+
+def _states(fn, *args) -> None:
     try:
-        runtime.set_intention(room_name, req.id)
-    except KeyError:
-        raise HTTPException(404, f"Unknown intention: {req.id}")
-    return await room_intention(room_name)
+        fn(*args)
+    except LookupError as exc:
+        if isinstance(exc, KeyError):
+            raise HTTPException(404, f"Unknown state: {exc.args[0]}")
+        raise HTTPException(409, str(exc))
+    except IntentionError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/rooms/{room_name}/state/now")
+async def room_state_now(room_name: str) -> dict[str, Any]:
+    """What this room is doing and why, what it looks like, and what Lantern would like to know."""
+    _room_or_404(room_name)
+    return runtime.states.now(room_name)
+
+
+@app.post("/api/rooms/{room_name}/state/now")
+async def room_state_choose(room_name: str, ref: StateRef) -> dict[str, Any]:
+    """Hold a state until the room empties. "normal" = just the curve; nothing = let go."""
+    _room_or_404(room_name)
+    _states(runtime.states.choose, room_name, ref)
+    return runtime.states.now(room_name)
 
 
 @app.post("/api/rooms/{room_name}/guess")
@@ -894,7 +923,7 @@ async def room_guess_answer(room_name: str, req: GuessAnswer) -> dict[str, Any]:
         raise HTTPException(400, str(exc))
     if iid:
         runtime.after_choice(room_name, runtime.intentions.get(iid).name)
-    return await room_intention(room_name)
+    return runtime.states.now(room_name)
 
 
 @app.post("/api/rooms/{room_name}/suggestions/{iid}")
@@ -904,36 +933,7 @@ async def room_suggestion_answer(room_name: str, iid: str, req: SuggestionAnswer
         runtime.intentions.settle_suggestion(room_name, iid, req.accept, req.light)
     except KeyError:
         raise HTTPException(409, "that suggestion has gone")
-    return await room_intention(room_name)
-
-
-@app.get("/api/rooms/{room_name}/found")
-async def room_found(room_name: str) -> dict[str, Any]:
-    """Things you seem to do in this room, found in its history, that don't have a name yet."""
-    _room_or_404(room_name)
-    found = runtime.found.all(room_name)
-    days = len({s["slot"][:10] for s in runtime.echo.load_slots(room_name)}) if not found else None
-    return {"found": found[:MAX_SHOWN], "more": max(0, len(found) - MAX_SHOWN), "days_of_history": days}
-
-
-@app.post("/api/rooms/{room_name}/found")
-async def room_found_answer(room_name: str, req: FoundAnswer) -> dict[str, Any]:
-    _room_or_404(room_name)
-    cand = pick(runtime.found.all(room_name), req.key)
-    if not cand:
-        raise HTTPException(409, "your history has been updated since, so that one has changed")
-    saved = None
-    if req.id is None and req.name is None:
-        runtime.found.dismiss(room_name, cand)
-    else:
-        try:
-            saved = runtime.intentions.adopt(room_name, cand, req.id, req.name)
-        except KeyError:
-            raise HTTPException(404, f"Unknown state: {req.id}")
-        except IntentionError as exc:
-            raise HTTPException(400, str(exc))
-        runtime.step_intention(room_name)
-    return {**await room_found(room_name), "saved": saved}
+    return runtime.states.now(room_name)
 
 
 @app.get("/api/luxie/{room_name}/corrections")
@@ -1034,13 +1034,10 @@ def _room_or_404(room_name: str) -> None:
 
 @app.get("/api/luxie/{room_name}/states")
 async def switchboard_states(room_name: str) -> dict[str, Any]:
-    """Luxie switchboard: every discovered state with its links."""
+    """The learned patterns underneath the states."""
     _room_or_404(room_name)
     out = runtime.datalab.states(room_name)
     out["roles"] = list(runtime.rooms[room_name].bulbs)
-    named = [(i.name, i.patterns[room_name]) for i in runtime.intentions.all() if i.patterns.get(room_name)]
-    for st in out["states"]:  # a pattern that became a state goes by that state's name
-        st["name"] = next((n for n, keys in named if keys_match(st["keys"], keys)), st["name"])
     runtime.current_inputs(room_name)
     out["live"] = runtime.live_state(room_name)
     return out
@@ -1236,62 +1233,55 @@ async def room_grid(room_name: str) -> dict[str, Any]:
 
 @app.get("/api/rooms/{room_name}/day")
 async def room_day(room_name: str) -> dict[str, Any]:
-    """One day on one chart: the sun, the room's typical lux, the sleep gate, and what Flint sets (someone in the room)."""
+    """A day at a glance, and its shape: the sun, the room's light, what your lights usually do, and what Lantern would
+    do with someone in (the engine itself, on a day with no light reading). Plus what was learned about both."""
     _room_or_404(room_name)
-    from .lux import predict_daylight
-    from .standard import curve_level, darkness_from_lux, darkness_from_sun, in_window
-
     house = runtime.house_model()
     if not house:
         raise HTTPException(400, "house model invalid; fix it first")
-    curve = house.room_curve(room_name)
-    rm = house.rooms.get(room_name)
-    daylight = rm.daylight.model_dump() if rm and rm.daylight else None
-    step = 15
-    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    # typical measured room lux by time of day (last 14 days of Echo slots, lamps included)
-    buckets: dict[int, list[float]] = {}
+    rhythm, curve, step = house.rooms[room_name].rhythm, house.curve, 15
+    now = datetime.now(runtime.datalab.tz())
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    lux: dict[int, list[float]] = {}
     slots = runtime.echo.load_slots(room_name)[-14 * 288:]
     for sl in slots:
-        v = sl.get("lux_in")
-        if v is not None and sl.get("minute_of_day") is not None:
-            buckets.setdefault(int(sl["minute_of_day"]) // step * step, []).append(float(v))
-    pts, elevs = [], []
-    for k in range(0, 1440, step):
-        t = today + timedelta(minutes=k)
-        elev = runtime.sun_at(t)
-        elevs.append(elev)
-        pts.append({"minute": k, "t": t.strftime("%H:%M"), "sun_elev": elev})
-    peak = max([e for e in elevs if e is not None] or [0.0])
-    for p in pts:
-        e = p["sun_elev"]
-        p["sun"] = round(max(0.0, e) / peak * 100, 1) if e is not None and peak > 0 else None
-        day_lux = predict_daylight(daylight, e) if daylight else None
-        if curve.darkness_source == "ambient" and day_lux is not None:
-            d = darkness_from_lux(day_lux, curve)
-        else:
-            d = darkness_from_sun(e)
-        night = in_window(p["minute"], curve.night_from, curve.night_to)
-        lvl = curve_level(d, curve) if d is not None else None
-        if lvl is not None and night:
-            lvl = min(lvl, curve.night_max_pct)
-        p["light"] = round(lvl, 1) if lvl is not None else None
-        p["gate"] = 100.0 if night else 0.0
-        vals = buckets.get(p["minute"])
-        p["room_lux"] = round(sum(vals) / len(vals), 1) if vals else None
-        p["daylight_lux"] = round(day_lux, 1) if day_lux is not None else None
-    # soften the gate's edges a little so it reads as a ramp, not a cliff
-    raw = [p["gate"] for p in pts]
-    for i, p in enumerate(pts):
-        win = [raw[(i + j) % len(raw)] for j in (-2, -1, 0, 1, 2)]
-        p["gate"] = round(sum(win) / len(win), 1)
-    lux_vals = [p["room_lux"] for p in pts if p["room_lux"] is not None]
-    top = max(lux_vals) if lux_vals else 0.0
-    for p in pts:
-        p["room_lux_pct"] = round(p["room_lux"] / top * 100, 1) if p["room_lux"] is not None and top > 0 else None
-    return {"points": pts, "night": {"from": curve.night_from, "to": curve.night_to, "cap": curve.night_max_pct},
-            "peak_sun_elev": round(peak, 1), "lux_peak": round(top, 1), "has_daylight_model": bool(daylight),
-            "lux_days": len(slots) // 288, "now_minute": datetime.now().hour * 60 + datetime.now().minute}
+        if sl.get("lux_in") is not None:
+            lux.setdefault(sl["minute_of_day"] // step, []).append(float(sl["lux_in"]))
+    got, plan, pts = runtime.shape.learned(room_name), Charts(runtime, room_name), []
+    for k in range(1440 // step):
+        t = today + timedelta(minutes=k * step)
+        pts.append({"minute": k * step, "t": t.strftime("%H:%M"), "sun_elev": runtime.sun_at(t),
+                    "lux": round(median(lux[k]), 1) if k in lux else None, "usual": got["usual"][k], "light": plan.plan(t),
+                    "top": round(min(brightest(k * step, curve, rhythm), night_lid(k * step, curve)), 1)})
+    return {"points": pts, "rhythm": rhythm, "flat": curve.max_pct,
+            "learned": {k: got.get(k) for k in ("ok", "days", "hours", "shape", "shares", "by_machine")},
+            "night": {"from": curve.night_from, "to": curve.night_to, "cap": curve.night_max_pct,
+                      "wind_down": curve.wind_down_min, "wake_up": curve.wake_up_min, "learned": got["night"]},
+            "lux_days": len({s["slot"][:10] for s in slots}), "now_minute": now.hour * 60 + now.minute}
+
+
+@app.post("/api/rooms/{room_name}/day")
+async def room_day_set(room_name: str, body: DayBody) -> dict[str, Any]:
+    """Give the room its own day: learned, drawn by hand, or flat again."""
+    _room_or_404(room_name)
+    path = f"rooms.{room_name}.rhythm"
+    if body.dismiss:
+        runtime.shape.dismiss(room_name)
+    elif body.night:
+        night = runtime.shape.learned(room_name)["night"]
+        if not night:
+            raise HTTPException(400, "There aren't enough nights on record yet.")
+        await house_model_patch(HousePatchRequest(patch={"curve": {"night_from": night["from"], "night_to": night["to"]}}))
+    elif body.flat:
+        await house_model_patch(HousePatchRequest(reset_paths=[path]))
+    else:
+        try:
+            patch = runtime.shape.patch(room_name) if body.learned else {"rhythm": body.rhythm}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        await house_model_patch(HousePatchRequest(patch={"rooms": {room_name: patch}}))
+        runtime.states.refresh(room_name)  # shares of normal move when normal does
+    return await room_day(room_name)
 
 
 def _charts(room_name: str, light: str | None) -> Charts:
@@ -1534,7 +1524,7 @@ async def house_zone_remove(room_name: str, zone: str) -> dict[str, Any]:
 
 @app.post("/api/house/rooms/{room_name}/lights")
 async def house_light_add(room_name: str, req: LightAdd) -> dict[str, Any]:
-    return _structure_change(runtime.structure.add_light, room_name, req.entity, req.name, req.zone)
+    return _structure_change(runtime.structure.add_light, room_name, req.entity, req.name, req.zone, runtime.bridge.states)
 
 
 @app.delete("/api/house/rooms/{room_name}/lights/{group}")
@@ -1554,7 +1544,7 @@ async def house_light_merge(room_name: str, req: LightMerge) -> dict[str, Any]:
 
 @app.post("/api/house/rooms/{room_name}/lights/{group}/split")
 async def house_light_split(room_name: str, group: str) -> dict[str, Any]:
-    return _structure_change(runtime.structure.split_lights, room_name, group)
+    return _structure_change(runtime.structure.split_lights, room_name, group, runtime.bridge.states)
 
 
 @app.get("/api/house/areas")

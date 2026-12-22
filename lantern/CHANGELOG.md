@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.20.0
+
+- **One design, five pages:** Home, Charts, States, Tune and Setup. "More" is gone: what was useful in it now sits on the
+  page it belongs to.
+- **States come only from your history.** Yoga, Film and Relax are no longer made up for you, and "Automatic" isn't a
+  state. Ones you had changed are kept. A room's states are what it's seen to do again and again, named after when and
+  where, and you can rename them.
+- **A state can set the lights by itself.** Turn on "Let it set the lights" and it does, once the room has looked like
+  that for two minutes. It's off until you say so.
+- **Not 100% from the start.** Each room can have its own brightness for each hour of the day, learned from its history.
+  Home offers it; nothing changes until you accept. You can also set any hour by hand.
+- **No more jumps at night.** Lights ease down before night starts and back up after it ends, instead of switching
+  between the night level and full.
+- **Every chart in one blue.** Day, week and year each show what happened next to what was planned, light by light.
+- **Fixed:** the plan could sit at 0% because of one old light reading, or when no spot in the room was occupied.
+- **Fixed:** merging or removing a light that had its own settings switched the whole house to simpler rules.
+- **Plain words** in "why, right now" and in the log. New lights are called what Home Assistant calls them.
+
 ## 0.14.0
 
 - **States found in your history.** Setup › States lists things you seem to do that differ from your usual, such as "TV on,

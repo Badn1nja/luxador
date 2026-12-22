@@ -25,13 +25,21 @@ def store(tmp_path):
     return EchoStore(tmp_path / "t.db")
 
 
+THREE = [("yoga", 0.75, -300, 30), ("film", 0.15, -600, 20), ("relax", 0.5, -400, 10)]
+
+
 @pytest.fixture
 def eng(store):
-    return IntentionEngine(store)
+    """An engine with three states someone saved. There are none to begin with."""
+    e = IntentionEngine(store)
+    assert e.all() == []
+    for iid, scale, kelvin, prio in THREE:
+        e.save(iid, {"scale": scale, "kelvin_offset": kelvin, "priority": prio})
+    return e
 
 
-def _step(eng, at, occupied=True, media="off", states=None):
-    return eng.step("r", occupied, media, states or {}, _ctx(at, media), at)
+def _step(eng, at, occupied=True, media="off", states=None, looks_like=None):
+    return eng.step("r", occupied, media, states or {}, _ctx(at, media), at, looks_like)
 
 
 def _change(eng, at, to_pct, kind="user", **ctx):
@@ -125,6 +133,47 @@ def test_a_choice_survives_a_restart_but_not_the_night(eng, store):
     assert len(store.load_intention_log("r")) == 1  # still the same evening
     _step(again, TUE + timedelta(hours=MAX_HOURS, minutes=1))
     assert again.active("r") is None and store.load_intention_log("r")[0]["end_ts"]
+
+
+def test_a_recognised_state_only_sets_the_lights_if_you_said_so(eng):
+    at = lambda s: TUE + timedelta(seconds=s)  # noqa: E731
+    for s in (0, 130):
+        _step(eng, at(s), looks_like="film")
+    assert eng.active("r") is None
+    eng.save("film", {"auto": True})
+    _step(eng, at(140), looks_like="film")
+    assert (eng.active("r")["id"], eng.active("r")["source"]) == ("film", "recognised")
+    _step(eng, at(150))  # looks like nothing for a moment: no flicker
+    assert eng.active("r")["id"] == "film"
+    _step(eng, at(160), looks_like="film")
+    _step(eng, at(170))
+    _step(eng, at(280))
+    assert eng.active("r")["id"] == "film"
+    _step(eng, at(300))
+    assert eng.active("r") is None
+    eng.choose("r", "yoga", now=at(300))
+    for s in (310, 500):
+        _step(eng, at(s), looks_like="film")
+    assert eng.active("r")["id"] == "yoga"  # a person's choice still wins
+
+
+def test_a_state_belongs_to_the_rooms_it_was_seen_in(eng):
+    eng.save("film", {"learned": {"other": {"lamp": 0.2}}, "triggers": [{"kind": "media"}]})
+    _step(eng, TUE, media="playing")
+    assert eng.active("r") is None and "film" not in [i.id for i in eng.here("r")] and "film" in [i.id for i in eng.here("other")]
+
+
+def test_the_made_up_states_of_old_versions_go_unless_you_changed_them(store):
+    from lantern.intentions import KIND
+
+    old = lambda iid, scale, k, **kw: store.put_structure(  # noqa: E731
+        KIND, iid, {"id": iid, "name": iid.capitalize(), "scale": scale, "kelvin_offset": k, **kw})
+    old("yoga", 0.75, -300)
+    old("film", 0.15, -600, triggers=[{"kind": "media"}])
+    old("relax", 0.4, -400)
+    assert {i.id for i in IntentionEngine(store).all()} == {"film", "relax"}
+    IntentionEngine(store).save("yoga", {"scale": 0.75, "kelvin_offset": -300})  # made by you, later: that one stays
+    assert "yoga" in {i.id for i in IntentionEngine(store).all()}
 
 
 def test_library_rules(eng, store):
@@ -223,9 +272,10 @@ def test_mixed_changes_suggest_nothing(eng, store):
 def test_api_round_trip(client):  # noqa: F811
     rt = lux_main.runtime
     rt.sim_overrides["lounge"] = RoomInputs(occupied=True, ambient_lux=1.0)
-    url = "/api/rooms/lounge/intention"
-    assert [o["id"] for o in client.get(url).json()["options"]] == ["yoga", "film", "relax"]
+    url = "/api/rooms/lounge/state/now"
+    assert client.get(url).json()["options"] == []  # nothing is made up
     before = client.get("/api/rooms/lounge/state").json()["evaluation"]["roles"]["overhead"]["brightness_pct"]
+    rt.intentions.save("relax", {"scale": 0.5})
     assert client.post(url, json={"id": "relax"}).json()["active"]["why"] == "you chose it"
     after = client.get("/api/rooms/lounge/state").json()["evaluation"]["roles"]["overhead"]["brightness_pct"]
     assert before > 0 and abs(after - before / 2) <= 1
@@ -236,6 +286,9 @@ def test_api_round_trip(client):  # noqa: F811
     assert client.post(url, json={"id": None}).json()["active"] is None
     assert client.post(url, json={"id": "nope"}).status_code == 404
     assert client.post("/api/rooms/lounge/guess", json={"yes": True}).status_code == 409
-    assert client.put("/api/intentions/film", json={"off": {"lounge": ["loungetv"]}}).status_code == 200
-    assert client.put("/api/intentions/film", json={"scale": 7}).status_code == 400
-    assert "film" not in str(client.delete("/api/intentions/film").json())
+    states = "/api/rooms/lounge/states"
+    out = client.post(states, json={"id": "relax", "lights": {"loungetv": 0, "overhead": 0.4}}).json()["states"][0]
+    assert {x["light"]: x["yours"] for x in out["lights"] if x["yours"] is not None} == {"loungetv": 0.0, "overhead": 0.4}
+    assert client.post(states, json={"id": "relax", "lights": {"overhead": 7}}).status_code == 400
+    assert client.post(states, json={"id": "relax", "lights": {"nope": 0.5}}).status_code == 400
+    assert client.delete(f"{states}/relax").json()["states"] == [] and client.delete(f"{states}/relax").status_code == 404

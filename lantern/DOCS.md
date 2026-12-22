@@ -6,8 +6,8 @@ Lights that follow presence and darkness, learned from your house. Open it from 
 
 - Starts in **dry run**: it computes and logs what it would do, but never touches your bulbs. Leave it on
   for the first week while Lantern records data, and turn it off on the Configuration tab when you're happy.
-- Your house is set up on the **Setup** tab: add rooms (from a Home Assistant area or blank), add zones, and attach
-  presence sensors, a lux sensor, media devices and lights to the room or a zone. The setup is stored in Lantern's
+- Add rooms on **Home**, from a Home Assistant area or by hand. Change them in **Setup**: sensors, lights, and spots in
+  the room such as a sofa or desk. The setup is stored in Lantern's
   own database; there are no config files to edit. (An install from before v0.10 has its old room files imported
   once, then they are ignored.)
 - Each room needs **one light sensor**. Lantern works out the rest from it: how much is daylight and how much is your
@@ -19,10 +19,19 @@ Lights that follow presence and darkness, learned from your house. Open it from 
 
 ## States
 
-A state is something you do in a room, such as Film or Relax, as a share of the light it would normally get. In
-**Setup › States**, Lantern also lists things it found in your history that differ from your usual. Name one and it
-becomes a state, with a level for each light. It won't start by itself unless you add a trigger. If Adaptive Lighting is
-installed, Lantern only learns which lights you use from old history, because it can't tell who chose the brightness.
+A state is something a room does again and again, such as "Weekday evening, TV and sofa". Lantern finds them in the
+room's own history, once something has happened on at least three days. None are made up. On **States** you can see when
+each one happens and what each light does then, as a share of what the curve would give.
+
+A state only sets the lights if you turn on **Let it set the lights**. You can also rename it, change any light, say it's
+the same as another, or hide it. If Adaptive Lighting is installed, Lantern only learns which lights you use from old
+history, because it can't tell who chose the brightness.
+
+## The shape of the day
+
+The curve decides whether a room needs light. The shape of the day decides how bright it goes at each hour. It starts
+flat. Once a room has three days of history after dark, **Home** offers the shape its lights really had, and **Tune** lets
+you change any hour. Before and after the night, lights ease between the two levels.
 
 ## Options
 
@@ -33,15 +42,15 @@ installed, Lantern only learns which lights you use from old history, because it
 
 ## One controller per light
 
-Take the lights Lantern controls out of Magic Areas, Adaptive Lighting and any automations. Anything that
-still writes to them shows up as **fighting** on *Home*, under *Changed by something else*.
+Take the lights Lantern controls out of Magic Areas, Adaptive Lighting and any automations. If something else keeps
+writing to them, *Home* says so.
 
 ## Pages
 
 | Page | Answers |
 |---|---|
-| Home | What is each room doing, and what are you doing in it? |
-| Charts | What happened, against what was planned? |
-| Setup | Which sensors and lights belong where? |
-| Tune | How much light, when, and why? |
-| More | The raw history, learned patterns and the log |
+| Home | What is each room doing, and why? |
+| Charts | What happened, next to what was planned? |
+| States | What does this room do again and again, and what do its lights do then? |
+| Tune | How bright, when? |
+| Setup | Which sensors and lights belong to the room, and what history is there? |

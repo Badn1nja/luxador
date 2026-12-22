@@ -49,6 +49,7 @@ def test_defaults_match_the_document(bundle):
     h = _house(rooms)
     c = h.curve
     assert (c.dark_lux, c.bright_lux, c.min_pct, c.max_pct, c.shape, c.night_max_pct) == (15, 250, 10, 100, 0.8, 35)
+    assert (c.wind_down_min, c.wake_up_min) == (120, 45)
     assert h.version == 1
     # ownership from rooms/lounge.yaml
     assert h.owner("lounge", "kwn_desk")[0] == "desk_kwn" and h.owner("lounge", "kwn_desk")[1].mode == "own"

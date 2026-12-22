@@ -1,16 +1,18 @@
-"""Intentions: what someone is doing in a room (Relax, Film, Yoga...), as a lean on the general curve.
+"""States in use: what a room is doing, as a lean on the general curve. (Called *intentions* in the code and API.)
 
-An intention is never a fixed level. It says "about half the usual light, and warmer", so it still makes sense in
-June, in December and in another room. The general curve decides how much light the room needs; the intention
-decides how you like that right now.
+A state is never a fixed level. It says "about half the usual light, and warmer", so it still makes sense in June, in
+December and in another room. The general curve decides how much light the room needs; the state decides how you like
+that right now. There are no built-in ones: they are found in the history (found.py), and saved here once you rename,
+adjust, choose or use one. What was learned for each light keeps following the history; what you set yourself stays.
 
 How a room gets one, strongest first:
   1. **Chosen** by a person (or a guess they said yes to). Holds until the room empties, at most MAX_HOURS.
   2. **Triggered**: a media device plays, an entity is in a state, or a time window. Higher priority wins.
-  3. None: the plain curve, plus whatever layers the room has.
+  3. **Recognised**: the room looks like it usually does in that state. Only for states you've said to use.
+  4. None: the plain curve, plus whatever layers the room has.
 
-The guess engine only ever *asks*. When a known person changes a light, it compares that change with each intention
-(how close is the level?) and with when that intention was chosen before (same time, kind of day, TV or not). Changes
+The guess engine only ever *asks*. When a known person changes a light, it compares that change with each state
+(how close is the level?) and with when that state was chosen before (same time, kind of day, TV or not). Changes
 made by Lantern, Adaptive Lighting, automations or unknown devices are never clues: otherwise Lantern would set 60 %,
 see 60 %, and convince itself. Everything it says comes with its reasons.
 """
@@ -28,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 KIND = "intention"
 NORMAL = "normal"
 MAX_HOURS = 6
+RECOGNISE_SECONDS = 120   # a room has to look like something for this long before the lights follow
 SETTLE_SECONDS = 20       # wait for someone to finish adjusting before guessing
 GUESS_MINUTES = 30        # an unanswered question goes away
 ASK_AT = 0.5              # confidence needed to ask
@@ -95,6 +98,9 @@ class Intention(BaseModel):
     off: dict[str, list[str]] = Field(default_factory=dict)  # room -> light groups that stay off meanwhile
     levels: dict[str, dict[str, float]] = Field(default_factory=dict)  # room -> light -> its own share, instead of scale
     patterns: dict[str, list[list[float]]] = Field(default_factory=dict)  # room -> the learned patterns this names
+    learned: dict[str, dict[str, float]] = Field(default_factory=dict)  # room -> light -> share seen in the history (0 = off)
+    found_name: bool = False                                 # still called what the history suggests, so it follows it
+    auto: bool = False                                       # use it whenever the room is recognised to be in it
     triggers: list[Trigger] = Field(default_factory=list)
     priority: int = 0
     updated: str = ""
@@ -115,14 +121,26 @@ class Intention(BaseModel):
 
     def share(self, room: str, light: str) -> float | None:
         """This light's share of normal here. None = it stays off."""
-        return None if light in self.off.get(room, []) else self.levels.get(room, {}).get(light, self.scale)
+        if light in self.off.get(room, []):
+            return None
+        v = self.levels.get(room, {}).get(light, self.learned.get(room, {}).get(light, self.scale))
+        return v or None
+
+    def lean(self, room: str) -> dict[str, Any]:
+        """What the resolver needs: your own settings first, then what was learned."""
+        known = {**self.learned.get(room, {}), **self.levels.get(room, {})}
+        off = set(self.off.get(room, [])) | {r for r, v in known.items() if not v}
+        return {"scale": self.scale, "kelvin_offset": self.kelvin_offset, "off": sorted(off),
+                "levels": {r: v for r, v in known.items() if r not in off}}
+
+    def belongs(self, room: str) -> bool:
+        """A state is about the rooms it was seen or set up in. One with no room at all is for every room."""
+        rooms = {*self.off, *self.levels, *self.patterns, *self.learned, *(t.room for t in self.triggers if t.room)}
+        return not rooms or room in rooms
 
 
-SEEDS = [
-    {"id": "yoga", "name": "Yoga", "scale": 0.75, "kelvin_offset": -300, "priority": 30},
-    {"id": "film", "name": "Film", "scale": 0.15, "kelvin_offset": -600, "priority": 20},
-    {"id": "relax", "name": "Relax", "scale": 0.5, "kelvin_offset": -400, "priority": 10},
-]
+# What 0.12 to 0.14 started every house with: (name, scale, kelvin_offset)
+MADE_UP = {"yoga": ("Yoga", 0.75, -300), "film": ("Film", 0.15, -600), "relax": ("Relax", 0.5, -400)}
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -194,10 +212,13 @@ class IntentionEngine:
         self._pending: dict[str, tuple[int, datetime]] = {}
         self._guess: dict[str, dict[str, Any]] = {}
         self._choices: dict[str, dict[str, Any] | None] = {}
-        if "intentions_seeded" not in store.get_structure("meta"):  # once: deleting one sticks
-            for s in SEEDS:
-                store.put_structure(KIND, s["id"], Intention(**s).model_dump())
-            store.put_structure("meta", "intentions_seeded", {"items": [s["id"] for s in SEEDS]})
+        self._looks: dict[str, tuple[str | None, datetime, str | None]] = {}  # room -> (looks like, since, settled on)
+        if "made_up_states_gone" not in store.get_structure("meta"):
+            for i in self.all():  # before 0.20, three were made up for you. Any you changed are yours, and stay
+                if MADE_UP.get(i.id) == (i.name, i.scale, i.kelvin_offset) and not (
+                        i.off or i.levels or i.patterns or i.triggers):
+                    store.delete_structure(KIND, i.id)
+            store.put_structure("meta", "made_up_states_gone", {"items": []})
 
     # ---- the library
     def all(self) -> list[Intention]:
@@ -209,6 +230,9 @@ class IntentionEngine:
                 continue  # one broken row must never stop the lights
         return sorted(out, key=lambda i: (-i.priority, i.id))
 
+    def here(self, room: str) -> list[Intention]:
+        return [i for i in self.all() if i.belongs(room)]
+
     def get(self, iid: str) -> Intention | None:
         return next((i for i in self.all() if i.id == iid), None)
 
@@ -217,6 +241,8 @@ class IntentionEngine:
         base = old.model_dump() if old else {"id": iid, "name": iid.replace("_", " ").capitalize(),
                                              "priority": max((i.priority for i in self.all()), default=0) + 10}
         merged = {**base, **{k: v for k, v in fields.items() if v is not None}, "id": iid}
+        if fields.get("name") and "found_name" not in fields:
+            merged["found_name"] = False  # you named it: it stays that
         if old is None or merged.get("scale") != old.scale or merged.get("levels") != old.levels:  # tuning starts afresh from a new level
             merged["updated"] = datetime.now(timezone.utc).isoformat()
         try:
@@ -255,9 +281,20 @@ class IntentionEngine:
         self._set_choice(room, {"id": iid, "source": source, "at": at, "seen": False} if iid else None)
 
     # ---- every tick
+    def _looks_like(self, room: str, iid: str | None, now: datetime) -> str | None:
+        """Steadied: a moment that looks like something else for less than RECOGNISE_SECONDS changes nothing."""
+        was, since, settled = self._looks.get(room, (None, now, None))
+        if iid != was:
+            since = now
+        if iid == settled or now - since >= timedelta(seconds=RECOGNISE_SECONDS):
+            settled = iid
+        self._looks[room] = (iid, since, settled)
+        return settled
+
     def step(self, room: str, occupied: bool, media: str, states: dict[str, Any], ctx: dict[str, Any],
-             now: datetime | None = None) -> bool:
-        """Work out the room's intention. True if it changed. `ctx` is the situation, as stored with a correction."""
+             now: datetime | None = None, looks_like: str | None = None) -> bool:
+        """Work out the room's state. True if it changed. `ctx` is the situation, as stored with a correction;
+        `looks_like` is the saved state its history says it is in."""
         now = now or datetime.now(timezone.utc)
         local = datetime.fromisoformat(ctx["local"])
         c = self._choice(room)
@@ -272,11 +309,14 @@ class IntentionEngine:
             new = {"id": c["id"], "source": c["source"], "why": "you said yes to a guess" if c["source"] == "guess" else "you chose it"}
         else:
             new = None
-            for i in self.all():
+            for i in self.here(room):
                 why = next((w for t in i.triggers if (w := t.fires(room, media, states, local))), None)
                 if why:
                     new = {"id": i.id, "source": "trigger", "why": why}
                     break
+            seen = self._looks_like(room, looks_like if occupied else None, now)
+            if not new and seen and (i := self.get(seen)) and i.auto:
+                new = {"id": i.id, "source": "recognised", "why": "it looks like it usually does then"}
 
         old = self._current.get(room)
         changed = (old or {}).get("id") != (new or {}).get("id") or (old or {}).get("source") != (new or {}).get("source")
@@ -303,10 +343,9 @@ class IntentionEngine:
         if not cur:
             return None
         if cur["id"] == NORMAL:
-            return {**cur, "name": "Normal", "scale": 1.0, "kelvin_offset": 0, "off": [], "levels": {}}
+            return {**cur, "name": "Just the curve", "scale": 1.0, "kelvin_offset": 0, "off": [], "levels": {}}
         i = self.get(cur["id"])
-        return {**cur, "name": i.name, "scale": i.scale, "kelvin_offset": i.kelvin_offset, "off": i.off.get(room, []),
-                "levels": i.levels.get(room, {})} if i else None
+        return {**cur, "name": i.name, **i.lean(room)} if i else None
 
     # ---- the guess engine
     def person_changed(self, room: str, correction_id: int, now: datetime | None = None) -> None:
@@ -335,7 +374,7 @@ class IntentionEngine:
             return None
         log = self.store.load_intention_log(room)
         best = None
-        for i in self.all():
+        for i in self.here(room):
             mine = [e for e in log if e["intention"] == i.id]
             yes = [e["context"] for e in mine if e["source"] in ("chosen", "guess", "named") and not _slip(e)]
             share = i.share(room, corr["role"])
@@ -355,14 +394,14 @@ class IntentionEngine:
         days = {_date(ctx): ratio}
         for c in self.store.load_corrections(room, limit=2000):
             r, cc = ratio_of(c), c["context"]
-            if c["id"] != corr["id"] and c["kind"] == "user" and r and not cc.get("intention") and _date(cc) not in days \
+            if c["id"] != corr["id"] and c["kind"] == "user" and r and c["role"] == corr["role"] and not cc.get("intention") and _date(cc) not in days \
                     and alike(ctx, cc) and abs(math.log(r / ratio)) <= SAME_LEVEL:
                 days[_date(cc)] = r
         if len(days) < MIN_DAYS:
             return None
         scale = round(max(0.05, min(1.5, median(days.values()))), 2)
-        return {"kind": "new", "scale": scale, "days": sorted(days),
-                "why": [f"you've set the lights to about {round(scale * 100)}% of normal around this time on {len(days)} days"]}
+        return {"kind": "new", "scale": scale, "days": sorted(days), "light": corr["role"],
+                "why": [f"you've set {corr['role']} to about {round(scale * 100)}% of normal around this time on {len(days)} days"]}
 
     def answer(self, room: str, yes: bool, name: str | None = None, ctx: dict[str, Any] | None = None,
                now: datetime | None = None) -> str | None:
@@ -377,14 +416,10 @@ class IntentionEngine:
             return None
         iid = g.get("id")
         if g["kind"] == "new":
-            from .structure import slug
-
             if not (name or "").strip():
                 raise IntentionError("Give it a name first.")
-            iid = slug(name)
-            if iid == NORMAL or self.get(iid):
-                raise IntentionError(f"There's already a state called {name.strip()!r}")
-            self.save(iid, {"name": name.strip(), "scale": g["scale"]})
+            iid = self.new_id(room, name)
+            self.save(iid, {"name": name.strip(), "levels": {room: {g["light"]: g["scale"]}}})
             for d in g["days"]:  # the earlier days were this too, so next time it can be recognised
                 if d != _date(g["context"]):
                     self.store.log_intention(room, iid, "named", {**g["context"], "local": f"{d}T{g['context']['local'][11:]}"},
@@ -392,41 +427,69 @@ class IntentionEngine:
         self.choose(room, iid, source="guess", now=now)
         return iid
 
+    def new_id(self, room: str, name: str) -> str:
+        """An id for a new state. Two rooms may each have an "Evening"; one room may not."""
+        from .structure import slug
+
+        name = name.strip()
+        base = slug(name)[:30]
+        if not base or base == NORMAL or any(i.name.casefold() == name.casefold() for i in self.here(room)):
+            raise IntentionError(f"There's already a state called {name!r} here.")
+        taken = {i.id for i in self.all()}
+        return next(x for x in (base, f"{base}_{room}"[:40], *(f"{base}_{n}" for n in range(2, 99))) if x not in taken)
+
     def adopt(self, room: str, cand: dict[str, Any], iid: str | None = None, name: str | None = None,
-              now: datetime | None = None) -> dict[str, Any]:
-        """A pattern found in the history becomes a state, or part of one you already have. Returns what was kept as it was."""
-        off = [x["light"] for x in cand["lights"] if x["use"] == "off"]
-        levels = {x["light"]: x["level"] for x in cand["lights"] if x["level"] is not None}
+              now: datetime | None = None) -> Intention:
+        """Save a state found in the history, or say that it's part of one already saved."""
         old = self.get(iid) if iid else None
         if iid and not old:
             raise KeyError(iid)
+        fields: dict[str, Any] = {}
         if not old:
-            from .structure import slug
-
-            if not (name or "").strip():
-                raise IntentionError("Give it a name first.")
-            iid = slug(name)
-            if not iid or iid == NORMAL or self.get(iid):
-                raise IntentionError(f"There's already a state called {name.strip()!r}: pick it from the list instead")
-            # Other lights and rooms lean the same way, or not at all if only on/off was learned
-            fields: dict[str, Any] = {"name": name.strip(), "scale": round(median(levels.values()), 2) if levels else 1.0}
-            had_off, had, seen = [], {}, []
-        else:
-            fields = {}
-            had_off, had, seen = old.off.get(room, []), old.levels.get(room, {}), old.patterns.get(room, [])
-        # What you already set for a light stands: two patterns are never averaged into something neither of them was
-        mine = {*had_off, *had}
-        kept = sorted(mine & {*off, *levels})
-        new = self.save(iid, {
-            **fields,
-            "off": {**(old.off if old else {}), room: [*had_off, *(x for x in off if x not in mine)]},
-            "levels": {**(old.levels if old else {}), room: {**{k: v for k, v in levels.items() if k not in mine}, **had}},
-            "patterns": {**(old.patterns if old else {}), room: [*seen, *cand["keys"]]}})
+            found_name = not name and cand["name"] == cand.get("auto_name")
+            name = (name or cand["name"]).strip()
+            iid = self.new_id(room, name)
+            fields = {"name": name, "found_name": found_name, "learned": {room: learned_shares(cand)}}
+        new = self.save(iid, {**fields, "patterns": {
+            **(old.patterns if old else {}), room: [*(old.patterns.get(room, []) if old else []), *cand["keys"]]}})
         now = now or datetime.now(timezone.utc)
         for d in cand["dates"][-14:]:  # those days were this too, so the guess engine can recognise the next one
             self.store.log_intention(room, iid, "named", {"local": f"{d}T{cand['at']}", "media": "playing" if cand["tv"] else "off"},
                                      now, closed=True)
-        return {"id": iid, "name": new.name, "kept": kept}
+        return new
+
+    def refresh(self, room: str, states: list[dict[str, Any]]) -> list[str]:
+        """The history was worked out again: carry what it says into the saved states. Returns what moved, in words."""
+        moved = []
+        for s in states:
+            i = self.get(s["id"]) if s["id"] else None
+            if not i:
+                continue
+            called = s.get("auto_name")
+            if i.found_name and called and called != i.name and all(x.name != called for x in self.here(room)):
+                moved.append(f"{i.name} is now called {called}")
+                i = i.model_copy(update={"name": called})
+                self.store.put_structure(KIND, i.id, i.model_dump())
+            old = i.learned.get(room, {})
+            # A light Lantern has been setting itself teaches nothing new: what was learned before stands
+            gone = {x["light"] for x in s["lights"] if x["use"] == "varies"}
+            new = {**{r: v for r, v in old.items() if r not in gone}, **learned_shares(s)}
+            if new == old:
+                continue
+            self.store.put_structure(KIND, i.id, i.model_copy(update={"learned": {**i.learned, room: new}}).model_dump())
+            say = lambda v: "the curve" if v is None else f"{round(v * 100)}%" if v else "off"  # noqa: E731
+            moved += [f"{i.name}: {r} is now {say(new.get(r))} (was {say(old.get(r))})" for r in sorted({*old, *new})
+                      if new.get(r) != old.get(r)]
+        return moved
+
+    def set_light(self, room: str, iid: str, light: str, share: float | None) -> Intention:
+        """Your own level for one light in this state: a share of normal, 0 for off, or None for what was learned."""
+        i = self.get(iid)
+        if not i:
+            raise KeyError(iid)
+        off = [x for x in i.off.get(room, []) if x != light] + ([light] if share == 0 else [])
+        levels = {r: v for r, v in i.levels.get(room, {}).items() if r != light} | ({light: share} if share else {})
+        return self.save(iid, {"off": {**i.off, room: off}, "levels": {**i.levels, room: levels}})
 
     def question(self, room: str) -> dict[str, Any] | None:
         g = self._guess.get(room)
@@ -439,8 +502,8 @@ class IntentionEngine:
         dismissed = json.loads(m[1]) if m else {}
         corrs = self.store.load_corrections(room, limit=2000)
         out = []
-        for i in self.all():
-            own = i.levels.get(room, {})
+        for i in self.here(room):
+            own = i.lean(room)["levels"]
             for light in (None, *own):  # a light with its own share is judged on its own
                 now_at, tag = (own[light], f"{i.id}/{light}") if light else (i.scale, i.id)
                 days: dict[str, list[float]] = {}
@@ -465,8 +528,7 @@ class IntentionEngine:
         if not s:
             raise KeyError(iid)
         if accept and light:
-            levels = self.get(iid).levels
-            self.save(iid, {"levels": {**levels, room: {**levels[room], light: s["to"]}}})
+            self.set_light(room, iid, light, s["to"])
         elif accept:
             self.save(iid, {"scale": s["to"]})
         else:
@@ -474,6 +536,12 @@ class IntentionEngine:
             seen = json.loads(m[1]) if m else {}
             seen[f"{iid}/{light}" if light else iid] = datetime.now(timezone.utc).isoformat()
             self.store.save_model(room, "intention_dismissed", json.dumps(seen))
+
+
+def learned_shares(state: dict[str, Any]) -> dict[str, float]:
+    """Per light: the share of normal seen, 0 for off. Lights that vary, or whose brightness isn't known, are left out."""
+    return {x["light"]: 0.0 if x["use"] == "off" else x["level"] for x in state["lights"]
+            if x["use"] == "off" or (x["use"] == "on" and x["level"] is not None)}
 
 
 def _slip(entry: dict[str, Any]) -> bool:

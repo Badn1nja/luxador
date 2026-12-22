@@ -8,7 +8,7 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 import httpx
@@ -180,9 +180,26 @@ class HABridge:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(f"{self.ha_url}/api/states", headers=self._headers())
             resp.raise_for_status()
-            for st in resp.json():
-                self.states[st["entity_id"]] = st
-        logger.info("Loaded %d HA entity states", len(self.states))
+            fresh = {st["entity_id"]: st for st in resp.json()}
+        self.take_snapshot(fresh)
+        logger.info("Loaded %d HA entity states", len(fresh))
+
+    def take_snapshot(self, fresh: dict[str, dict[str, Any]]) -> None:
+        """Everything as it is now. Recorded too: a sensor that died while we weren't listening sends no event."""
+        for entity_id in self.states.keys() - fresh.keys():
+            self._gone(entity_id)
+        self.states.update(fresh)
+        for entity_id, st in fresh.items():
+            self._capture(entity_id, st)
+
+    def _gone(self, entity_id: str) -> None:
+        """Removed or renamed in Home Assistant: whatever it last said is no longer true."""
+        old = self.states.get(entity_id)
+        if not old or old.get("state") == "unavailable":
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        self.states[entity_id] = {**old, "state": "unavailable", "last_changed": now, "last_updated": now}
+        self._capture(entity_id, self.states[entity_id])
 
     async def run_ws_loop(self) -> None:
         """Maintain WebSocket subscription to HA state_changed events."""
@@ -219,7 +236,10 @@ class HABridge:
         entity_id = data.get("entity_id")
         new_state = data.get("new_state")
         old_state = data.get("old_state")
-        if not entity_id or not new_state:
+        if not entity_id:
+            return
+        if not new_state:
+            self._gone(entity_id)
             return
         self.states[entity_id] = new_state
         if not entity_id.startswith("light."):

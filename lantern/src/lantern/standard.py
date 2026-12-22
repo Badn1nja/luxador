@@ -8,7 +8,7 @@ import copy
 import math
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .models import RoomConfig
 
@@ -38,6 +38,8 @@ class CurveSettings(Strict):
     night_from: str = "23:00"
     night_to: str = "06:00"
     night_max_pct: float = Field(35.0, ge=0, le=100)
+    wind_down_min: int = Field(120, ge=0, le=300)  # minutes easing down to the night level before night_from
+    wake_up_min: int = Field(45, ge=0, le=180)     # minutes easing back up after night_to
     colour_schema: str = "sun"
     darkness_source: Literal["ambient", "sun"] = "ambient"
 
@@ -92,6 +94,14 @@ class RoomModel(Strict):
     daylight: DaylightModel | None = None  # used when the lux sensor is unavailable
     dark_lux: float | None = Field(None, ge=0.1, le=2000)  # this room's own points; None = the house curve's
     bright_lux: float | None = Field(None, ge=0.2, le=100000)
+    rhythm: list[float] | None = None  # this room's own "brightest" for each hour, instead of one max_pct
+
+    @field_validator("rhythm")
+    @classmethod
+    def _day(cls, v: list[float] | None) -> list[float] | None:
+        if v is not None and (len(v) != 24 or any(not 1 <= x <= 100 for x in v)):
+            raise ValueError("must be 24 levels, one an hour, each 1 to 100")
+        return v
 
 
 class HouseModel(Strict):
@@ -136,7 +146,7 @@ def from_config(settings: dict[str, Any], rooms: dict[str, RoomConfig]) -> dict[
                             **({"idle_pct": z.idle_pct} if z.idle_pct is not None else {})}
         out["rooms"][name] = deep_merge({"engine": raw.get("engine", "standard"), "zones": zones,
                                          "lights": {role: {} for role in cfg.bulbs}},
-                                        {"lights": raw.get("lights") or {}})
+                                        {"lights": {r: v for r, v in (raw.get("lights") or {}).items() if r in cfg.bulbs}})
     return out
 
 
@@ -153,8 +163,8 @@ def build_house(settings: dict[str, Any], rooms: dict[str, RoomConfig],
     """defaults < the house structure < UI settings, validated as one piece. Returns (model, errors).
 
     Zone ownership (which zone owns which light, join/own, idle) is part of the structure, so any `zones` in the
-    overrides are ignored. Settings for a room or light group that doesn't exist (removed, renamed, merged) are
-    left out of the model but kept in storage, so re-adding it picks them up again.
+    overrides are ignored. Settings for a room or light group that doesn't exist (removed, renamed, merged), whether
+    from the room's own file or the UI, are left out of the model but kept in storage: re-adding it picks them up again.
     """
     ov = copy.deepcopy(overrides or {})
     for rname in list((ov.get("rooms") or {})):
@@ -241,6 +251,41 @@ def curve_level(d: float, curve: CurveSettings) -> float:
     if d <= 0:
         return 0.0
     return curve.min_pct + (curve.max_pct - curve.min_pct) * (d ** curve.shape)
+
+
+def _ease(x: float) -> float:
+    """0..1 -> 0..1 with no corners at either end."""
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def night_lid(minute: float, curve: CurveSettings) -> float:
+    """The most a light may give at this time of day: 100 by day, the night level at night, and a slope between them."""
+    if in_window(int(minute), curve.night_from, curve.night_to):
+        return curve.night_max_pct
+    to_night = (_hm(curve.night_from) - minute) % 1440
+    since_night = (minute - _hm(curve.night_to)) % 1440
+    down = _ease(to_night / curve.wind_down_min) if to_night < curve.wind_down_min else 1.0
+    up = _ease(since_night / curve.wake_up_min) if since_night < curve.wake_up_min else 1.0
+    return curve.night_max_pct + (100.0 - curve.night_max_pct) * min(down, up)
+
+
+def brightest(minute: float, curve: CurveSettings, rhythm: list[float] | None = None) -> float:
+    """How bright a fully dark room gets at this time, before the night lid: the room's own day, or one flat level."""
+    if not rhythm:
+        return curve.max_pct
+    h = (minute / 60 - 0.5) % 24  # each value is the middle of its hour
+    a, f = int(h), h % 1
+    return rhythm[a] + (rhythm[(a + 1) % 24] - rhythm[a]) * f
+
+
+def level_at(d: float, minute: float, curve: CurveSettings, rhythm: list[float] | None = None) -> float:
+    """Darkness and time of day -> level: the whole of the general curve."""
+    if d <= 0:
+        return 0.0
+    top = brightest(minute, curve, rhythm)
+    low = min(curve.min_pct, top)
+    return min(low + (top - low) * d ** curve.shape, night_lid(minute, curve))
 
 
 def curve_points(curve: CurveSettings, n: int = 60) -> list[dict[str, float]]:

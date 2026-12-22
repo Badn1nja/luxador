@@ -31,17 +31,20 @@ Every setting has a default, a range, and one place it lives.
 | `dark_lux` | 15 | 0.1–2000 | indoor *daylight* at or below this counts as fully dark |
 | `bright_lux` | 250 | > dark_lux | at or above this the room needs no light |
 | `min_pct` | 10 | 0–100 | brightness the moment the room starts needing light |
-| `max_pct` | 100 | min–100 | brightness when fully dark |
+| `max_pct` | 100 | min–100 | brightness when fully dark, in rooms without their own `rhythm` |
 | `shape` | 0.8 | 0.3–3 | curve bend: < 1 rises early (gentle), > 1 rises late |
 | `night_from` / `night_to` | 23:00 / 06:00 | HH:MM | the night window |
 | `night_max_pct` | 35 | 0–100 | cap on brightness during the night window |
+| `wind_down_min` | 120 | 0–300 | minutes over which the cap eases down to the night level before `night_from` |
+| `wake_up_min` | 45 | 0–180 | minutes over which it eases back up after `night_to` |
 | `colour_schema` | `sun` | a schema name | colour by time of day for `natural` lights |
 | `darkness_source` | `ambient` | `ambient` · `sun` | `ambient` = room lux minus what our own lights add; `sun` = sun elevation only |
 
 **Darkness** `d` (0 = bright, 1 = dark) from ambient lux, on a log scale:
 `d = clamp((log(bright_lux) − log(lux)) / (log(bright_lux) − log(dark_lux)), 0, 1)`.
 With no usable lux sensor, the sun decides: elevation ≥ 10° → 0, ≤ −6° → 1, linear between.
-**Curve:** `d = 0` → off; otherwise `min_pct + (max_pct − min_pct) × d^shape`.
+**Curve:** `d = 0` → off; otherwise `min_pct + (top − min_pct) × d^shape`, never above the night cap at that minute. `top` is the
+room's `rhythm` at that time of day, or `max_pct` without one.
 
 ### Room · light sensor
 
@@ -50,10 +53,15 @@ With no usable lux sensor, the sun decides: elevation ≥ 10° → 0, ≤ −6°
 | `lux_sensor` | — | a sensor | the one sensor that says how bright the room is. None = the sun decides |
 | `lux_peak_sensor` | — | a sensor | optional: your own "24h max". Used while it reports; otherwise the peak comes from history. Shown only, never used for a light level |
 | `dark_lux` / `bright_lux` | the house's | as in `curve` | this room's own points, for a sensor in a dim or very bright spot. `bright_lux` must be above `dark_lux` |
+| `rhythm` | — | 24 × 1–100 | the brightest the room goes at each hour, joined by straight lines. None = flat at `max_pct` |
 | `lux_base` | — | 0–5000 | what the room's indoor sensor reads in the dark with every lamp off (its floor) |
 | `daylight` | — | `A` ≥ 0, `B` 0.1–5 | indoor daylight ≈ A × sin(sun)^B; used to *predict* daylight when the sensor is unavailable |
 
-`lux_base` and `daylight` are learned, and only used after **Apply learned**. The room's `lux_sensor` is **indoor** (daylight + lamps). Ambient daylight = reading − `lux_base` − Σ lamp `lux_gain` × level.
+`rhythm` is learned (`rhythm.py`) from hours when someone was in, awake, and the sun was down: the median over days of the
+brightest light, needing 3 days for an hour and 3 hours for a shape. Hours without evidence are joined up from their
+neighbours. Levels Lantern set never count. It's offered on Home, never applied by itself.
+
+`lux_base` and `daylight` are learned, and only used after **Use what was learned**. The room's `lux_sensor` is **indoor** (daylight + lamps). Ambient daylight = reading − `lux_base` − Σ lamp `lux_gain` × level.
 
 **Readings** (`readings.py`, `/api/rooms/<room>/readings`) is the one place raw sensors become facts. Unavailable,
 unknown, negative or non-numeric values are "not reporting". The words follow the engine's darkness, so they match what
@@ -81,7 +89,7 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 | `kelvin_offset` | 0 | −1000–1000 | warmer (−) / cooler (+) than the schema |
 | `soft_start` | `first_of_day` | `never` · `first_of_day` · `always` | when to fade in from off |
 | `soft_start_speed` | `normal` | `fast` 2 s · `normal` 20 s · `slow` 2 min · `sunrise` 15 min | how long that fade takes |
-| `lux_gain` | — | 0–5000 | lux this light adds at the room's sensor at 100 %; learned (Apply learned) or set by hand. Unset = the room file's `bulb_lux_gain` |
+| `lux_gain` | — | 0–5000 | lux this light adds at the room's sensor at 100 %; learned (Use what was learned) or set by hand. Unset = the room file's `bulb_lux_gain` |
 
 ## 3. Who wins (precedence, lowest first)
 
@@ -102,9 +110,9 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 |---|---|---|
 | 1 | `presence` | room occupied? zone occupied (for `own` zones)? → needed / idle / off |
 | 2 | `darkness` | `d` from ambient lux (or the sun), smoothed so a passing cloud doesn't flick lights |
-| 3 | `curve` | general curve → base level; night cap in the night window |
+| 3 | `curve` | general curve with the room's shape of the day → base level; night cap, eased in and out |
 | 4 | `light` | the light's curve mode, × scale, + offset |
-| 4b | `intention` | the state (Relax, Film, Yoga…): × its share of the usual level, or the light's own share, warmer/cooler, or off for lights it silences. `fixed` and `switch` lights keep their level |
+| 4b | `intention` | the room's state, if one is on: × its share of the usual level, or the light's own share, warmer/cooler, or off for lights it silences. `fixed` and `switch` lights keep their level |
 | 5 | `layers` | TV / party / sleep / wake blended by weight; seasonal lift |
 | 6 | `manual` | the decaying punch from a manual change |
 | 7 | `clamp` | the light's min/max |
@@ -121,36 +129,41 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 
 ## 6. States
 
-(Called *intentions* in the code and API.) A state is what someone is doing, as a **lean on the general curve**, never a fixed level: Relax = × 0.5 gives
-30 % when the curve says 60 %, and 40 % when it says 80 %. In a room bright enough to need no light, it stays off.
+(Called *intentions* in the code and API.) A state is something a room does again and again, kept as a **lean on the
+general curve**, never a fixed level: a light at half of normal gets 30 % when the curve says 60 %, and 40 % when it says
+80 %. In a room bright enough to need no light, it stays off.
 
-| Setting | Default | Range | Meaning |
-|---|---|---|---|
-| `scale` | 1.0 | 0.05–1.5 | share of the usual level (the night cap and each light's `max_pct` still apply) |
-| `kelvin_offset` | 0 | −2000–2000 | warmer (−) / cooler (+) than usual, for lights that follow the colour schema |
-| `off` | {} | room → light groups | lights that stay off meanwhile |
-| `levels` | {} | room → light → 0.05–1.5 | a light's own share, used instead of `scale` |
-| `patterns` | {} | room → learned patterns | the patterns in your history this state names |
-| `triggers` | [] | `media` · `entity` · `schedule` | what starts it by itself |
-
-**Who wins:** a person's choice (until the room empties, at most 6 h) › triggers, by priority › none. Choosing *Normal*
-also holds off the triggers. While a state is on, layers that react to media (`media == playing`) step aside.
-
-**Guesses only ask.** They need a change by a known Home Assistant user, at a level close to the state's, in a
-situation where that state was chosen on earlier days. Changes by Lantern, Adaptive Lighting, automations or unknown
-devices are never clues. The same change on 3 days that matches nothing is offered as a new state. Changes made
-*during* a state on 3 days are offered as its new `scale`, or as that light's new share if it has its own.
-
-**Found in the history** (`found.py`). A learned pattern is offered for naming when, on at least 3 days, you use the
-lights differently from your usual in that room. Each light's level is what it was, divided by what the curve would have
-given at that same moment; "usual" is the same thing across every pattern. What counts:
+**They come from the room's history** (`found.py`, `room_states.py`), not from a list. Learned patterns that amount to the
+same thing are joined, and one counts once it has happened on 3 days. Until you name it, a state is called after when and
+where it happens, and follows the history if that changes. Each light's level is what it was, divided by what the curve
+would have given at that same moment. What counts:
 
 * Levels Lantern set never count. Which lights are on or off counts from anyone else.
 * How bright counts only if a person or an unknown device set it, or if nobody knows who did and the house has no
   Adaptive Lighting. Otherwise only on and off are learned, and the page says so.
-* Days that disagree are not averaged: that light is left alone.
-* Naming one makes a state, or adds to one you have; what you already set for a light is kept. It never starts by itself
-  until you add a trigger. "It's nothing" is remembered.
+* Days that disagree are not averaged: that light follows the curve.
+* Changing one saves it. Your own level for a light always wins over the learned one, and can be undone.
+* One you hide ("not a state") stays hidden.
+
+| Setting | Default | Range | Meaning |
+|---|---|---|---|
+| `auto` | false | bool | let it set the lights whenever the room is recognised to be in it |
+| `scale` | 1.0 | 0.05–1.5 | share of the usual level (the night cap and each light's `max_pct` still apply) |
+| `kelvin_offset` | 0 | −2000–2000 | warmer (−) / cooler (+) than usual, for lights that follow the colour schema |
+| `learned` | {} | room → light → share | what the history says; 0 = off. Redone every hour |
+| `levels` | {} | room → light → 0.05–1.5 | your own share for a light, used instead of `learned` |
+| `off` | {} | room → light groups | lights you keep off meanwhile |
+| `patterns` | {} | room → learned patterns | the patterns in the history this state is made of |
+| `triggers` | [] | `media` · `entity` · `schedule` | what else starts it |
+
+**Who wins:** a person's choice (until the room empties, at most 6 h) › triggers, by priority › recognised, for states with
+`auto` on, after the room has looked like it for 2 minutes › none. Choosing *Just the curve* holds off the others. A moment
+unlike every state matches none. While a state is on, layers that react to media (`media == playing`) step aside.
+
+**Guesses only ask.** They need a change by a known Home Assistant user, at a level close to the state's, in a
+situation where that state was on during earlier days. Changes by Lantern, Adaptive Lighting, automations or unknown
+devices are never clues. The same change on 3 days that matches nothing is offered as a new state. Changes made
+*during* a state on 3 days are offered as its new `scale`, or as that light's new share if it has its own.
 
 ## 7. Serviceability
 

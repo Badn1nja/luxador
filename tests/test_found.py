@@ -1,5 +1,6 @@
-"""States found in the history: what you do with each light, never copied from Adaptive Lighting or from Lantern itself."""
+"""A room's states come from its history alone: never made up, never copied from Adaptive Lighting or Lantern itself."""
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -10,8 +11,9 @@ from test_standard import bundle  # noqa: F401  (fixture)
 
 from lantern import datalab as d
 from lantern import main as lux_main
-from lantern.found import MIN_DAYS, candidate, find, pick
+from lantern.found import MIN_DAYS, auto_name, candidate, find, pick
 from lantern.intentions import IntentionError
+from lantern.models import RoomInputs
 from lantern.states import assign_state, discover_states
 
 PATTERN = {"id": 0, "centroid": [0.0], "keys": [[0.0]]}
@@ -63,10 +65,10 @@ def test_lantern_never_learns_from_itself():
 
 
 def test_too_few_days_or_a_bright_room_say_nothing():
-    assert _cand([s for k in range(MIN_DAYS - 1) for s in _evening(k)]) is None
+    assert _cand([s for k in range(MIN_DAYS - 1) for s in _evening(k)]) == "few"
     brief = [s for k in range(2) for s in _evening(k)] + _evening(2, n=2)
-    assert _cand(brief) is None  # ten minutes isn't a third day
-    assert _cand([s for k in range(4) for s in _evening(k)], plan=lambda t, s: {"lamp": 0.0, "spot": 0.0}) is None
+    assert _cand(brief) == "few"  # ten minutes isn't a third day
+    assert _cand([s for k in range(4) for s in _evening(k)], plan=lambda t, s: {"lamp": 0.0, "spot": 0.0}) == "bright"
 
 
 def test_days_that_disagree_are_not_averaged():
@@ -76,19 +78,44 @@ def test_days_that_disagree_are_not_averaged():
     assert _light(c)["use"] == "varies"
 
 
-def test_only_what_differs_from_your_usual_is_asked():
-    """Always at 60 % is just how you like the room; the evening at 20 % is something."""
+def test_the_day_is_made_of_states():
+    """Every state is listed, whether it differs from your usual or not, and the rows add up to the whole day."""
     day = [{**s, "state": 1, "media": 0} for k in range(5) for s in _evening(k, lamp=60.0, start=14 * 60, n=48)]
     film = [s for k in range(5) for s in _evening(k, lamp=20.0)]
-    model = {"zones": ["sofa"], "states": [PATTERN, {"id": 1, "centroid": [9.0], "keys": [[9.0]]}]}
+    out_ = [{**s, "occupied": 0, "state": 2} for k in range(5) for s in _evening(k, start=9 * 60)]
+    bed = [{**s, "intent": "sleep", "state": 3} for k in range(5) for s in _evening(k, start=2 * 60)]
+    model = {"zones": ["sofa"], "states": [PATTERN, *({"id": n, "centroid": [9.0 * n], "keys": [[9.0 * n]]} for n in (1, 2, 3))]}
     args = (["lamp", "spot"], {"lamp", "spot"}, lambda t, s: {"lamp": 100.0, "spot": 100.0}, True)
-    out = find(day + film, model, *args, [])
-    assert [c["key"] for c in out] == [[0.0]] and _light(out[0], "spot")["usual"] and not _light(out[0])["usual"]
-    assert find(day, model, *args, []) == []
-    assert find(day + film, model, *args, [[[0.1]]]) == []  # named or dismissed, and slightly moved since
-    assert find([{**s, "occupied": 0} for s in day + film], model, *args, []) == []
-    assert find([{**s, "intent": "sleep"} for s in film] + day, model, *args, []) == []
-    assert pick(out, [0.1]) and pick(out, [5.0]) is None
+    out = find(day + film + out_ + bed, model, *args)
+    assert [(s["name"], s["stands_out"]) for s in out["states"]] == [
+        ("Weekday afternoon, sofa", False), ("Weekday evening, TV and sofa", True)]
+    assert _light(out["states"][1], "spot")["usual"] and not _light(out["states"][1])["usual"]
+    assert {o["kind"] for o in out["other"]} == {"empty", "asleep"}
+    for h in (2, 10, 15, 21):
+        assert sum(r["hours"][h] for r in out["states"] + out["other"]) == pytest.approx(1.0)
+    assert pick(out["states"], [0.1])["tv"] and pick(out["states"], [5.0]) is None
+
+
+def test_patterns_that_are_one_thing_are_one_state():
+    weekday = [s for k in (0, 1, 2, 3) for s in _evening(k, lamp=30.0)]
+    weekend = [{**s, "state": 1} for k in (5, 6, 12) for s in _evening(k, lamp=33.0, start=20 * 60 + 30)]
+    morning = [{**s, "state": 2} for k in range(4) for s in _evening(k, lamp=30.0, start=7 * 60)]
+    model = {"zones": ["sofa"], "states": [PATTERN, *({"id": n, "centroid": [9.0 * n], "keys": [[9.0 * n]]} for n in (1, 2))]}
+    args = (["lamp", "spot"], {"lamp", "spot"}, lambda t, s: {"lamp": 100.0, "spot": 100.0}, True)
+    out = find(weekday + weekend + morning, model, *args)["states"]
+    assert [(s["name"], s["days"], s["patterns"]) for s in out] == [
+        ("Late evening, TV and sofa", 7, [0, 1]), ("Weekday early morning, TV and sofa", 4, [2])]
+    dim = [{**s, "lights": {"lamp": 10.0, "spot": 0.0}} for s in weekend]
+    assert Counter(len(s["patterns"]) for s in find(weekday + dim + morning, model, *args)["states"]) == {1: 3}
+    # ...unless you said they're the same: then they are, and the light that differs is left alone, not averaged
+    both = find(weekday + dim + morning, model, *args, [("film", [[0.0], [9.0]])])["states"][0]
+    assert both["id"] == "film" and both["patterns"] == [0, 1] and _light(both)["level"] is None
+
+
+def test_names_say_what_it_is():
+    assert auto_name(20 * 60, True, ["sofa"]) == "Evening, TV and sofa"
+    assert auto_name(8 * 60, False, [], "Weekday") == "Weekday early morning"
+    assert auto_name(23 * 60, False, ["desk_kwn"], "Weekend") == "Weekend late evening, desk kwn"
 
 
 def test_an_unfamiliar_situation_is_not_forced_into_the_nearest_pattern():
@@ -102,34 +129,54 @@ def test_an_unfamiliar_situation_is_not_forced_into_the_nearest_pattern():
 
 # ---------------------------------------------------------------- becoming a state
 
-CAND = {"key": [0.0], "keys": [[0.0]], "days": 3, "at": "20:00", "tv": True, "dates": ["2026-11-10", "2026-11-17", "2026-11-24"],
+CAND = {"key": [0.0], "keys": [[0.0]], "name": "Late evening, TV", "days": 3, "at": "20:00", "tv": True,
+        "dates": ["2026-11-10", "2026-11-17", "2026-11-24"],
         "lights": [{"light": "lamp", "use": "on", "level": 0.3}, {"light": "tvled", "use": "on", "level": 0.6},
                    {"light": "spot", "use": "off", "level": None}, {"light": "desk", "use": "varies", "level": None}]}
 
 
-def test_naming_one_makes_a_state_with_a_level_per_light(eng, store):  # noqa: F811
-    assert eng.adopt("r", CAND, name="TV evening") == {"id": "tv_evening", "name": "TV evening", "kept": []}
-    i = eng.get("tv_evening")
+def test_saving_one_keeps_what_was_learned_for_each_light(eng, store):  # noqa: F811
+    i = eng.adopt("r", CAND, name="TV evening")
+    assert (i.id, i.name, i.auto, i.triggers) == ("tv_evening", "TV evening", False, [])  # nothing starts by itself
     assert (i.share("r", "lamp"), i.share("r", "tvled"), i.share("r", "spot")) == (0.3, 0.6, None)
-    assert i.share("r", "desk") == i.scale == 0.45 and not i.triggers  # nothing starts by itself
-    assert i.patterns == {"r": [[0.0]]}
+    assert i.share("r", "desk") == i.share("r", "new lamp") == 1.0  # not learned, so it follows the curve
     assert [e["source"] for e in store.load_intention_log("r")] == ["named"] * 3
-    for bad in ({"name": " "}, {"name": "Film"}, {"name": "normal"}):
+    assert eng.adopt("r", {**CAND, "keys": [[9.0]]}).name == "Late evening, TV"  # its own name will do
+    for bad in ({"name": "tv EVENING"}, {"name": "normal"}):
         with pytest.raises(IntentionError):
             eng.adopt("r", CAND, **bad)
+    assert eng.adopt("bedroom", CAND, name="TV evening").id == "tv_evening_bedroom"  # another room may have one too
     with pytest.raises(KeyError):
         eng.adopt("r", CAND, iid="nope")
 
 
-def test_adding_to_a_state_keeps_what_you_set(eng):  # noqa: F811
-    eng.save("film", {"levels": {"r": {"lamp": 0.1}, "other": {"x": 0.5}}, "off": {"r": ["tvled"]}})
-    assert eng.adopt("r", CAND, iid="film")["kept"] == ["lamp", "tvled"]
-    f = eng.get("film")
-    assert f.levels == {"r": {"lamp": 0.1}, "other": {"x": 0.5}} and set(f.off["r"]) == {"tvled", "spot"}
-    assert f.scale == 0.15 and f.name == "Film"
-    eng.adopt("r", {**CAND, "keys": [[5.0]]}, iid="film")
-    assert eng.get("film").patterns["r"] == [[0.0], [5.0]]
+def test_it_follows_the_history_but_never_over_your_own_settings(eng):  # noqa: F811
+    eng.adopt("r", CAND, name="TV evening")
+    eng.set_light("r", "tv_evening", "lamp", 0.1)
+    eng.set_light("r", "tv_evening", "spot", 0.5)
+    seen = {**CAND, "id": "tv_evening", "lights": [
+        {"light": "lamp", "use": "on", "level": 0.4}, {"light": "tvled", "use": "on", "level": 0.5}]}
+    moved = eng.refresh("r", [seen])
+    assert moved == ["TV evening: lamp is now 40% (was 30%)", "TV evening: tvled is now 50% (was 60%)"]
+    i = eng.get("tv_evening")
+    assert (i.share("r", "lamp"), i.share("r", "tvled"), i.share("r", "spot")) == (0.1, 0.5, 0.5)
+    assert eng.refresh("r", [seen]) == []
+    assert eng.set_light("r", "tv_evening", "lamp", None).share("r", "lamp") == 0.4  # back to what was learned
+    assert eng.set_light("r", "tv_evening", "tvled", 0).share("r", "tvled") is None
+    eng.refresh("r", [{**seen, "lights": [{"light": "lamp", "use": "varies", "level": None}]}])
+    assert eng.get("tv_evening").share("r", "lamp") == 1.0  # you no longer agree with yourself: follow the curve
 
+
+def test_an_automatic_name_follows_the_history_until_you_pick_one(eng):  # noqa: F811
+    seen = _cand([s for k in range(4) for s in _evening(k)])
+    seen = {**seen, "auto_name": "Weekday evening, sofa", "name": "Weekday evening, sofa"}
+    i = eng.adopt("r", seen)
+    now = {**seen, "id": i.id, "auto_name": "Evening, sofa"}
+    assert eng.refresh("r", [now]) == ["Weekday evening, sofa is now called Evening, sofa"]
+    assert eng.get(i.id).name == "Evening, sofa"
+    eng.save(i.id, {"auto": True})  # using it isn't naming it
+    eng.save(i.id, {"name": "Film"})
+    assert eng.refresh("r", [{**now, "auto_name": "Late evening, sofa"}]) == [] and eng.get(i.id).name == "Film"
 
 def test_the_engine_gives_each_light_its_own_share(bundle):  # noqa: F811
     plain = _with(bundle, None).roles
@@ -170,33 +217,98 @@ def lived_in(client, monkeypatch):  # noqa: F811
     return client
 
 
-def test_find_name_dismiss(lived_in):
-    c, url = lived_in, "/api/rooms/lounge/found"
-    found = c.get(url).json()["found"]
-    assert [(f["when"].split(" ")[0], f["days"], f["tv"]) for f in found] == [("weekdays", 10, True), ("weekends", 4, True)]
-    lights = {x["light"]: x["level"] for x in found[0]["lights"]}
-    assert lights["overhead"] == pytest.approx(0.3, abs=0.03) and lights["loungetv"] == pytest.approx(0.6, abs=0.05)
-    assert c.get("/api/rooms/lounge/intention").json()["found"] == 2
+URL = "/api/rooms/lounge/states"
 
-    assert c.post(url, json={"key": found[0]["key"], "name": "Film"}).status_code == 400  # there is one already
-    out = c.post(url, json={"key": found[0]["key"], "id": "film"}).json()
-    assert out["saved"]["name"] == "Film" and len(out["found"]) == 1
-    film = next(i for i in c.get("/api/intentions").json()["intentions"] if i["id"] == "film")
-    assert set(film["levels"]["lounge"]) == {"overhead", "loungetv"}
-    out = c.post(url, json={"key": found[1]["key"]}).json()  # it's nothing
-    assert out["saved"] is None and out["found"] == []
 
-    lux_main.runtime.datalab.rebuild("lounge")  # renumbered; neither comes back
-    assert c.get(url).json()["found"] == []
-    assert "Film" in [s["name"] for s in c.get("/api/luxie/lounge/states").json()["states"]]
-    assert c.post(url, json={"key": found[0]["key"], "name": "Again"}).status_code == 409
+def _names(c):
+    return [s["name"] for s in c.get(URL).json()["states"]]
+
+
+def test_the_states_of_a_room(lived_in):
+    c = lived_in
+    page = c.get(URL).json()
+    tv = [s for s in page["states"] if "TV" in s["name"]]
+    assert tv and all(s["stands_out"] and s["days"] >= 4 and s["id"] is None and not s["use"] for s in tv)
+    lights = {x["light"]: x["learned"] for x in tv[0]["lights"]}
+    assert lights["overhead"] == pytest.approx(0.3, abs=0.04) and lights["loungetv"] == pytest.approx(0.6, abs=0.06)
+    assert not any(n in ("Yoga", "Film", "Relax", "Automatic") for n in _names(c))
+    assert {o["kind"] for o in page["other"]} >= {"empty"}
+    for h in range(24):
+        assert sum(r["hours"][h] for r in page["states"] + page["other"]) == pytest.approx(1.0, abs=0.05)
+
+
+def test_changing_one_saves_it(lived_in):
+    c, tv = lived_in, next(s for s in lived_in.get(URL).json()["states"] if "TV" in s["name"])
+    ref = {"key": tv["key"]}
+    assert c.post(URL, json={**ref, "name": " "}).status_code == 400
+    out = c.post(URL, json={**ref, "name": "Film night", "use": True}).json()["states"]
+    film = next(s for s in out if s["name"] == "Film night")
+    assert film["use"] and film["id"] == "film_night" and film["named"] and film["days"] == tv["days"]
+    assert [x["learned"] for x in film["lights"]] == [x["learned"] for x in tv["lights"]]
+    c.post(URL, json={"id": "film_night", "lights": {"overhead": 0.2}})
+    rt = lux_main.runtime
+    rt.datalab.rebuild("lounge")  # renumbered, still there, still yours
+    film = next(s for s in c.get(URL).json()["states"] if s["id"] == "film_night")
+    assert next(x["yours"] for x in film["lights"] if x["light"] == "overhead") == 0.2
+    usual = next(s for s in c.get(URL).json()["states"] if s["id"] is None)
+    assert c.post(URL, json={"key": usual["key"], "name": "film NIGHT"}).status_code == 400
+    c.post(URL, json={"key": usual["key"], "same_as": {"id": "film_night"}})
+    assert usual["name"] not in _names(c)
+    assert c.delete(f"{URL}/film_night").status_code == 200  # forgetting puts both back as they were found
+    assert "Film night" not in _names(c) and usual["name"] in _names(c)
+    assert c.post(URL, json={"key": [99.0], "name": "x"}).status_code == 409
+    assert c.post(URL, json={"id": "nope", "name": "x"}).status_code == 404
+
+
+def test_hiding_one_lasts_and_can_be_undone(lived_in):
+    c, tv = lived_in, next(s for s in lived_in.get(URL).json()["states"] if "TV" in s["name"])
+    out = c.post(URL, json={"key": tv["key"], "hide": True}).json()
+    assert tv["name"] not in [s["name"] for s in out["states"]] and tv["name"] in [s["name"] for s in out["hidden"]]
+    lux_main.runtime.datalab.rebuild("lounge")
+    assert tv["name"] not in _names(c)
+    assert tv["name"] in [s["name"] for s in c.post(URL, json={"key": tv["key"], "hide": False}).json()["states"]]
+
+
+def test_home_says_what_the_room_looks_like_and_can_hold_one(lived_in, monkeypatch):
+    c, rt, now = lived_in, lux_main.runtime, "/api/rooms/lounge/state/now"
+    tv = next(s for s in c.get(URL).json()["states"] if "TV" in s["name"])
+    pattern = next(st for st in rt.datalab.states("lounge")["states"] if st["keys"][0] in
+                   next(s for s in rt.found.all("lounge") if s["key"] == tv["key"])["keys"])
+    rt.sim_overrides["lounge"] = RoomInputs(occupied=True, ambient_lux=1.0)
+    monkeypatch.setattr(rt, "live_state", lambda room: {**pattern})
+    got = c.get(now).json()
+    assert got["looks_like"]["name"] == tv["name"] and not got["looks_like"]["use"] and got["active"] is None
+    assert tv["name"] in [o["name"] for o in got["options"]]
+    got = c.post(now, json={"key": tv["key"]}).json()  # holding one you never saved just works
+    assert got["active"]["name"] == tv["name"] and got["active"]["source"] == "chosen"
+    assert c.post(now, json={"id": "normal"}).json()["active"]["name"] == "Just the curve"
+    assert c.post(now, json={}).json()["active"] is None
+    assert c.get("/api/overview").json()["rooms"][0]["state"]["looks_like"]["name"] == tv["name"]
+
+
+def test_remembering_the_lights_as_they_are(client):  # noqa: F811
+    rt = lux_main.runtime
+    url = f"{URL}/remember"
+    assert client.post(url, json={"name": "Reading"}).status_code == 400  # nobody in, nothing on
+    rt.sim_overrides["lounge"] = RoomInputs(occupied=True, ambient_lux=1.0)
+    normal = rt.normal_level("lounge", "overhead")
+    for r, ents in rt.rooms["lounge"].bulbs.items():
+        for e in ents:
+            rt.bridge.states[e] = {"state": "on", "attributes": {"brightness": normal * 2.55 / 2}} if r == "overhead" else \
+                {"state": "off", "attributes": {}}
+    s = client.post(url, json={"name": "Reading"}).json()["states"][0]
+    yours = {x["light"]: x["yours"] for x in s["lights"]}
+    assert s["name"] == "Reading" and yours["overhead"] == pytest.approx(0.5, abs=0.02) and yours["shoelight"] == 0.0
+    assert client.post(url, json={"name": "reading"}).status_code == 400
 
 
 def test_with_adaptive_lighting_old_brightness_is_not_a_preference(lived_in):
     lux_main.runtime.bridge.states["switch.adaptive_lighting_lounge"] = {"state": "on", "attributes": {}}
-    for f in lived_in.get("/api/rooms/lounge/found").json()["found"]:
-        assert f["brightness_unsure"] and all(x["level"] is None for x in f["lights"])
+    page = lived_in.get(URL).json()
+    assert page["states"] and page["brightness_unsure"]
+    assert all(x["learned"] in (None, 0.0) for s in page["states"] for x in s["lights"])
 
 
-def test_no_history_says_so(client):  # noqa: F811
-    assert client.get("/api/rooms/lounge/found").json() == {"found": [], "more": 0, "days_of_history": 0}
+def test_no_history_means_no_states(client):  # noqa: F811
+    page = client.get(URL).json()
+    assert (page["states"], page["days"]) == ([], 0)

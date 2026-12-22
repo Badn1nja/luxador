@@ -27,10 +27,11 @@ from .schemas import evaluate_schema, kelvin_to_rgb, lerp_rgb
 from .standard import (
     HouseModel,
     LightSettings,
-    curve_level,
+    brightest,
     darkness_from_lux,
     darkness_from_sun,
-    in_window,
+    level_at,
+    night_lid,
 )
 
 
@@ -55,13 +56,13 @@ def room_daylight(house: HouseModel, room_cfg: RoomConfig, inputs: RoomInputs) -
             own += gain * pct / 100.0
         floor = (rm.lux_base or 0.0) if rm else 0.0
         ambient = max(0.0, inputs.ambient_lux - floor - own)
-        return ambient, (f"ambient {ambient:.0f} lx (room {inputs.ambient_lux:.0f} − own lights {own:.0f}"
-                         + (f" − sensor floor {floor:.1f}" if floor else "") + ")")
+        return ambient, (f"daylight {ambient:.0f} lx: the sensor reads {inputs.ambient_lux:.0f}, own lights {own:.0f}"
+                         + (f", sensor floor {floor:.1f}" if floor else ""))
     if rm and rm.daylight and inputs.sun_elev is not None:
         from .lux import predict_daylight
 
         day = predict_daylight(rm.daylight.model_dump(), inputs.sun_elev) or 0.0
-        return day, f"predicted daylight {day:.0f} lx from the sun at {inputs.sun_elev:.0f}° (lux sensor unavailable)"
+        return day, f"predicted daylight {day:.0f} lx from the sun at {inputs.sun_elev:.0f}°, as the sensor isn't reporting"
     return None, ""
 
 
@@ -74,8 +75,8 @@ def standard_darkness(house: HouseModel, room_cfg: RoomConfig, inputs: RoomInput
             return darkness_from_lux(day, curve), note
     d = darkness_from_sun(inputs.sun_elev)
     if d is not None:
-        return d, f"sun {inputs.sun_elev:.0f}°"
-    return darkness_from_lux(max(0.0, inputs.ambient_lux), curve), f"room lux {inputs.ambient_lux:.0f} (no sun data)"
+        return d, f"going by the sun, {abs(inputs.sun_elev):.0f}° {'above' if inputs.sun_elev >= 0 else 'below'} the horizon"
+    return darkness_from_lux(max(0.0, inputs.ambient_lux), curve), f"the sensor reads {inputs.ambient_lux:.0f} lx, lamps included"
 
 
 def _condition_matches(
@@ -276,7 +277,7 @@ def resolve_room(
         raw_d, d_src = standard_darkness(house, room_cfg, inputs)
         darkness = inputs.darkness if inputs.darkness is not None else raw_d
         minute = effective_time.hour * 60 + effective_time.minute
-        night = in_window(minute, house.curve.night_from, house.curve.night_to)
+        lid = night_lid(minute, house.curve)
 
     for role, entities in room_cfg.bulbs.items():
         offline = [
@@ -297,12 +298,12 @@ def resolve_room(
         ls = (room_model.lights.get(role) or LightSettings()) if standard else None
         pin = pins.get(role)
         if standard and (not ls.enabled or (pin and pin.get("mode") == "ignore")):
-            why = "disabled in its settings" if not ls.enabled else "set to 'ignore' for this pattern"
+            why = "switched off for Lantern in its settings" if not ls.enabled else "left alone in this pattern"
             roles_out[role] = RoleEvaluation(
                 role=role, entities=entities, on=False, brightness_pct=0, hands_off=True, zone=zname,
                 color=ColorOutput(mode="keep", stage="hands_off"),
-                breakdown=BrightnessBreakdown(rule_matched=f"hands off ({why})", bucket_key=bucket_key,
-                                              trace=[{"stage": "pins", "out": None, "note": f"hands off: {why}"}]),
+                breakdown=BrightnessBreakdown(rule_matched=why, bucket_key=bucket_key,
+                                              trace=[{"stage": "pins", "out": None, "note": why}]),
                 offline_entities=offline,
             )
             continue
@@ -316,10 +317,10 @@ def resolve_room(
                 color=ColorOutput(mode="keep", stage="unoccupied"),
                 breakdown=BrightnessBreakdown(
                     final_pct=0,
-                    rule_matched="unoccupied -> off",
+                    rule_matched="nobody's in",
                     bucket_key=bucket_key,
                     notes=["Room clear; lights off"] + ([f"Skipped offline: {offline}"] if offline else []),
-                    trace=[{"stage": "presence", "out": 0, "note": "room empty → off"}] if standard else [],
+                    trace=[{"stage": "presence", "out": 0, "note": "nobody's in"}] if standard else [],
                 ),
                 offline_entities=offline,
                 zone=zname,
@@ -339,26 +340,26 @@ def resolve_room(
             curve = house.curve
             zone_here = zone.mode == "join" or bool(inputs.zones.get(zname, False))
             trace.append({"stage": "presence", "out": None,
-                          "note": f"room occupied; zone {zname} ({zone.mode})" + ("" if zone_here else f" empty → idle {zone.idle_pct:.0f}%")})
+                          "note": "someone's in" + ("" if zone_here else f", but not at {zname.replace('_', ' ')}")})
             trace.append({"stage": "darkness", "out": round(darkness, 2), "note": d_src})
-            lvl = curve_level(darkness, curve)
-            note = f"curve({darkness:.2f}) = {lvl:.0f}%"
-            if night and lvl > curve.night_max_pct:
-                lvl = curve.night_max_pct
-                note += f", night cap {curve.night_max_pct:.0f}%"
+            lvl = level_at(darkness, minute, curve, room_model.rhythm)
+            note = f"at most {min(lid, brightest(minute, curve, room_model.rhythm)):.0f}% at this time of day"
+            if lid < 100:
+                note += ", held down for the night" if lid <= curve.night_max_pct else ", easing towards or out of the night"
             trace.append({"stage": "curve", "out": round(lvl, 1), "note": note})
             if not zone_here:
                 lvl = zone.idle_pct if lvl > 0 else 0.0
-                trace.append({"stage": "light", "out": round(lvl, 1), "note": "zone idle level"})
+                trace.append({"stage": "light", "out": round(lvl, 1), "note": "its level while nobody's right there"})
             elif lvl > 0:
                 if ls.curve == "fixed":
-                    lvl, how = ls.fixed_pct, f"fixed {ls.fixed_pct:.0f}%"
+                    lvl, how = ls.fixed_pct, f"always {ls.fixed_pct:.0f}%"
                 elif ls.curve == "switch":
-                    lvl, how = 100.0, "switch: on"
+                    lvl, how = 100.0, "only on or off"
                 else:
                     lvl = lvl * ls.scale + ls.offset_pct
-                    how = f"× {ls.scale:g} {ls.offset_pct:+.0f}%"
-                trace.append({"stage": "light", "out": round(max(0.0, lvl), 1), "note": f"{ls.curve}: {how}"})
+                    how = "just as the curve says" if ls.scale == 1 and not ls.offset_pct else (
+                        f"{ls.scale:.0%} of the curve" + (f", {ls.offset_pct:+.0f}%" if ls.offset_pct else ""))
+                trace.append({"stage": "light", "out": round(max(0.0, lvl), 1), "note": how})
             base_pct = max(0.0, min(100.0, lvl))
             if ls.curve == "natural":
                 base_color = evaluate_schema(curve.colour_schema, schemas, effective_time, elapsed_in_mode)
@@ -367,7 +368,7 @@ def resolve_room(
                     base_color = base_color.model_copy(update={"kelvin": k, "rgb": kelvin_to_rgb(k)})
             else:
                 base_color = ColorOutput(mode="keep", stage="light leaves colour alone")
-            matched_desc = f"standard curve · zone {zname}"
+            matched_desc = "following the curve"
         elif base_rule:
             base_pct = evaluate_brightness_spec(
                 base_rule.brightness,
@@ -394,7 +395,7 @@ def resolve_room(
             elif (share := intention.get("levels", {}).get(role, intention["scale"])) != 1.0 \
                     and not (ls and ls.curve in ("fixed", "switch")):
                 base_pct = max(1.0, min(100.0, base_pct * share))
-                note = f"{intention['name']}: × {share:g}"
+                note = f"{intention['name']}: {share:.0%} of normal"
             if intention["kelvin_offset"] and base_color.mode == "kelvin" and base_color.kelvin:
                 k = max(1800, min(6500, base_color.kelvin + intention["kelvin_offset"]))
                 base_color = base_color.model_copy(update={"kelvin": k, "rgb": kelvin_to_rgb(k)})
@@ -468,23 +469,21 @@ def resolve_room(
         if standard:
             if overlay_delta or season:
                 trace.append({"stage": "layers", "out": round(working_pct, 1),
-                              "note": ", ".join(n for n in notes if "easing" in n or "Winter" in n or "Season" in n) or "overlays"})
+                              "note": ", ".join(n for n in notes if "easing" in n or "Winter" in n or "Season" in n) or "extras"})
             if punch_residual:
-                trace.append({"stage": "manual", "out": final_pct, "note": f"manual nudge {punch_residual:+.0f}% (decaying)"})
+                trace.append({"stage": "manual", "out": final_pct, "note": f"changed by hand, {punch_residual:+.0f}% and wearing off"})
             if final_pct > 0 and ls.curve != "switch":
-                hi = ls.max_pct
-                if night:
-                    hi = min(hi, house.curve.night_max_pct)
+                hi = min(ls.max_pct, lid)
                 clamped = int(max(ls.min_pct, min(hi, final_pct)))
                 if clamped != final_pct:
-                    trace.append({"stage": "clamp", "out": clamped, "note": f"light range {ls.min_pct:.0f}–{hi:.0f}%"})
+                    trace.append({"stage": "clamp", "out": clamped, "note": f"kept between {ls.min_pct:.0f}% and {hi:.0f}%"})
                 final_pct = clamped
             if pin and pin.get("mode") in ("pinned", "off"):
                 final_pct = int(pin.get("brightness") or 0) if pin["mode"] == "pinned" else 0
                 if pin["mode"] == "pinned" and pin.get("kelvin"):
                     k = int(pin["kelvin"])
                     working_color = ColorOutput(mode="kelvin", kelvin=k, rgb=kelvin_to_rgb(k), stage="pinned")
-                trace.append({"stage": "pins", "out": final_pct, "note": f"pattern: {pin['mode']}"})
+                trace.append({"stage": "pins", "out": final_pct, "note": "fixed in an older version"})
             trace.append({"stage": "output", "out": final_pct, "note": "on" if final_pct else "off"})
 
         roles_out[role] = RoleEvaluation(

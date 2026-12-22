@@ -25,11 +25,14 @@ New work has to pass all of these. If it can't, it waits.
    Use a sensor you already have when it's better, and fall back when it drops out.
 4. **One set of facts.** Raw sensors are cleaned in one place (`readings.py`), and the engine, pages and learning share
    the same answer.
-5. **One page, one question.** Home: what's happening? Charts: what happened? Setup: what belongs where? Tune: how much
-   light? Everything else is under More.
+5. **One page, one question.** Home: what's happening? Charts: what happened? States: what does this room do? Tune: how
+   much light? Setup: what belongs where? There's no drawer for leftovers.
 6. **Suggest, never silently change.** Say why, let the person decide, and remember a no.
-7. **Say when you don't know.** A missing or broken sensor is named, never replaced with a made-up number.
-8. **Light only.** Heating, fans and network devices can wait until this is finished.
+7. **Nothing made up.** States, shapes and levels come from the house's own history, or from you. No presets.
+8. **Say when you don't know.** A missing or broken sensor is named, never replaced with a made-up number.
+9. **Light only.** Heating, fans and network devices can wait until this is finished.
+10. **One look.** The same parts on every page, and one blue for every chart: darker is dimmer, grey is off, empty means
+    nothing was recorded. Green, amber and red are only for status, and never without words.
 
 ## Phases
 
@@ -81,16 +84,17 @@ New work has to pass all of these. If it can't, it waits.
 | Yearly sun model + seasonal lift | Real maths; off by default; tuning belongs in Phase 3/4 |
 | Legacy rules engine, overlays YAML studio, rule add/remove | Kept as the fallback engine; editing UI hidden |
 
-## Pages (v0.14.0)
+## Pages (v0.20.0)
 
 | Page | Holds |
 |---|---|
-| **Home** | Rooms, what you're doing in each, adding a room, lights changed by something else |
-| **Charts** | Day, week and year, planned against actual |
-| **Setup** | Room, sensors (with live readings), lights, states (yours, and ones found in your history) |
-| **Tune** | The curve, "why, right now", lamps and daylight, each light, your day, the year |
-| **More** | Data (coverage, timeline, storage), Patterns (what goes together), Log |
+| **Home** | Each room now, its state, what Lantern would like to ask, what changed and why, adding a room |
+| **Charts** | Day, week and year: what happened next to what was planned |
+| **States** | What the room does through a usual day, each state's lights, and the evidence behind them |
+| **Tune** | The shape of the day, the curve, each light, "why, right now", lamps and daylight, the year |
+| **Setup** | The room and its spots, sensors (with live readings), lights, history (import, storage, backup) |
 
+Cut in v0.20.0: More (Data, Patterns, Log), whose useful parts moved to the page they belong to, and the made-up states.
 Cut in v0.13.0, because nothing used them: OPNsense and network devices, sensor profiles, entities attached to "home",
 activities (states replaced them) and a light sensor per zone.
 
@@ -101,20 +105,21 @@ history; offline, the screens say so.
 
 A state joins what used to be two things: patterns Lantern learned and intentions you made up.
 
-1. **Find and name** *(built, v0.14.0)*: Lantern spots something you do, you name it, each light gets its own level.
+1. **Find and use** *(built, v0.20.0)*: a room's states are read from its history, each light with its own level. You can
+   rename one, change it, or let it set the lights.
 2. **Predict**: today's expected states next to what happened, scored against "same as usual at this time".
-3. **Act**: it asks first, and offers to start a state by itself only once it's reliably right about it.
+3. **Act**: it offers to let a state set the lights only once it's reliably right about it.
 
 ## Charts (built)
 
-Day, week and year on one page, planned against actual (`charts.py`). "Planned" is the engine re-run with today's
-settings as if someone were in, using the measured lux where there is one, so tuning the curve shows how it would have
-fitted the past. Hourly sums (`hourly` table, about 9,000 small rows per room per year) are kept forever, so years stay
-separate.
+Day, week and year on one page (`charts.py`), all drawn the same way: time by light level, in one blue. "Planned" is the
+engine re-run with today's settings as if someone were in, using the measured lux where there is one, so tuning the curve
+shows how it would have fitted the past. Hourly sums (`hourly` table, about 9,000 small rows per room per year) are kept
+forever, so years stay separate.
 
 ## The Activity layer (original proposal)
 
-> **Built in a simpler form as states** (docs/STANDARD.md §6): house-wide, chosen per room, and a *share* of the
+> **Built in a simpler form as states** (docs/STANDARD.md §6): found in each room's history, and a *share* of the
 > one general curve instead of a library of separate curves. Per-zone activities are still open.
 
 The structure gains one level: **HOME › ROOM › ZONE › ACTIVITY**. An activity is something you *do* in a zone
