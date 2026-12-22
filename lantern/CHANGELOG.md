@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.0
+
+- **States found in your history.** Setup › States lists things you seem to do that differ from your usual, such as "TV on,
+  sofa, 20:00–23:00, lamp at about 30%". Name one, add it to a state you have, or say it's nothing.
+- **A level for each light.** A state can now set every light in a room separately, still as a share of normal.
+- **Honest about brightness.** If Adaptive Lighting is in the house, old brightness isn't taken as your preference; only
+  which lights were on or off is.
+- **Suggestions are per light** when the light you keep changing has its own level.
+- **Learned patterns can now say "none of these".** Before, the nearest one was always picked, so a pinned light could
+  change at a moment that didn't really fit.
+- "Intentions" are now called **States** everywhere. Yours are kept.
+
 ## 0.13.0
 
 - **One light sensor per room.** Pick it in Setup › Sensors and Lantern works out the rest: daylight without your lamps,

@@ -297,7 +297,7 @@ def resolve_room(
         ls = (room_model.lights.get(role) or LightSettings()) if standard else None
         pin = pins.get(role)
         if standard and (not ls.enabled or (pin and pin.get("mode") == "ignore")):
-            why = "disabled in its settings" if not ls.enabled else "pinned 'ignore' in the switchboard"
+            why = "disabled in its settings" if not ls.enabled else "set to 'ignore' for this pattern"
             roles_out[role] = RoleEvaluation(
                 role=role, entities=entities, on=False, brightness_pct=0, hands_off=True, zone=zname,
                 color=ColorOutput(mode="keep", stage="hands_off"),
@@ -391,9 +391,10 @@ def resolve_room(
             note = None
             if role in intention["off"]:
                 base_pct, note = 0.0, f"{intention['name']}: this light stays off"
-            elif intention["scale"] != 1.0 and not (ls and ls.curve in ("fixed", "switch")):
-                base_pct = max(1.0, min(100.0, base_pct * intention["scale"]))
-                note = f"{intention['name']}: × {intention['scale']:g}"
+            elif (share := intention.get("levels", {}).get(role, intention["scale"])) != 1.0 \
+                    and not (ls and ls.curve in ("fixed", "switch")):
+                base_pct = max(1.0, min(100.0, base_pct * share))
+                note = f"{intention['name']}: × {share:g}"
             if intention["kelvin_offset"] and base_color.mode == "kelvin" and base_color.kelvin:
                 k = max(1800, min(6500, base_color.kelvin + intention["kelvin_offset"]))
                 base_color = base_color.model_copy(update={"kelvin": k, "rgb": kelvin_to_rgb(k)})
@@ -483,7 +484,7 @@ def resolve_room(
                 if pin["mode"] == "pinned" and pin.get("kelvin"):
                     k = int(pin["kelvin"])
                     working_color = ColorOutput(mode="kelvin", kelvin=k, rgb=kelvin_to_rgb(k), stage="pinned")
-                trace.append({"stage": "pins", "out": final_pct, "note": f"switchboard: {pin['mode']}"})
+                trace.append({"stage": "pins", "out": final_pct, "note": f"pattern: {pin['mode']}"})
             trace.append({"stage": "output", "out": final_pct, "note": "on" if final_pct else "off"})
 
         roles_out[role] = RoleEvaluation(

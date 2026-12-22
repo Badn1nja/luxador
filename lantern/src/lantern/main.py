@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from .datalab import RANGES, DataLab
 from .resolver import standard_darkness
 from .seasonal import sun_elevation
+from .states import keys_match
 from .standard import (
     SOFT_START_SECONDS,
     STANDARD_VERSION,
@@ -42,6 +43,7 @@ from .echo import EchoStore
 from .intentions import DAYS as WEEKDAYS
 from .intentions import IntentionEngine, IntentionError
 from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs
+from .found import MAX_SHOWN, Found, pick
 from .readings import Readings, combine_media, number
 from .structure import Structure, StructureError, propose_room
 from .presence import PresenceSnapshot, PresenceTracker
@@ -151,6 +153,7 @@ class EngineRuntime:
         self._live_state_cache: dict[str, dict[str, Any] | None] = {}
         self.last_datalab_rebuild: datetime | None = None
         self.darkness_ema: dict[str, tuple[float, datetime]] = {}
+        self.found = Found(self)  # states found in the history
         self.light_learned: dict[str, tuple[Any, dict[str, Any]]] = {}  # room -> (history stamp, what Readings learned)
         self.on_dates: dict[tuple[str, str], str] = {}
         self.last_vacuum: datetime | None = None
@@ -808,6 +811,7 @@ class IntentionBody(BaseModel):
     scale: float | None = None
     kelvin_offset: int | None = None
     off: dict[str, list[str]] | None = None
+    levels: dict[str, dict[str, float]] | None = None  # room -> light -> its own share
     triggers: list[dict[str, Any]] | None = None
 
 
@@ -822,6 +826,13 @@ class GuessAnswer(BaseModel):
 
 class SuggestionAnswer(BaseModel):
     accept: bool
+    light: str | None = None  # when it's about one light's own share
+
+
+class FoundAnswer(BaseModel):
+    key: list[float]          # which one, by where it sits: numbers change when the history is rebuilt
+    id: str | None = None     # it's part of a state you already have...
+    name: str | None = None   # ...or a new one; neither = it isn't anything
 
 
 @app.get("/api/intentions")
@@ -858,6 +869,7 @@ async def room_intention(room_name: str) -> dict[str, Any]:
     _room_or_404(room_name)
     e = runtime.intentions
     return {"active": e.active(room_name), "question": e.question(room_name), "suggestions": e.suggestions(room_name),
+            "found": len(runtime.found.all(room_name)),
             "options": [{"id": i.id, "name": i.name} for i in e.all()]}
 
 
@@ -889,10 +901,39 @@ async def room_guess_answer(room_name: str, req: GuessAnswer) -> dict[str, Any]:
 async def room_suggestion_answer(room_name: str, iid: str, req: SuggestionAnswer) -> dict[str, Any]:
     _room_or_404(room_name)
     try:
-        runtime.intentions.settle_suggestion(room_name, iid, req.accept)
+        runtime.intentions.settle_suggestion(room_name, iid, req.accept, req.light)
     except KeyError:
         raise HTTPException(409, "that suggestion has gone")
     return await room_intention(room_name)
+
+
+@app.get("/api/rooms/{room_name}/found")
+async def room_found(room_name: str) -> dict[str, Any]:
+    """Things you seem to do in this room, found in its history, that don't have a name yet."""
+    _room_or_404(room_name)
+    found = runtime.found.all(room_name)
+    days = len({s["slot"][:10] for s in runtime.echo.load_slots(room_name)}) if not found else None
+    return {"found": found[:MAX_SHOWN], "more": max(0, len(found) - MAX_SHOWN), "days_of_history": days}
+
+
+@app.post("/api/rooms/{room_name}/found")
+async def room_found_answer(room_name: str, req: FoundAnswer) -> dict[str, Any]:
+    _room_or_404(room_name)
+    cand = pick(runtime.found.all(room_name), req.key)
+    if not cand:
+        raise HTTPException(409, "your history has been updated since, so that one has changed")
+    saved = None
+    if req.id is None and req.name is None:
+        runtime.found.dismiss(room_name, cand)
+    else:
+        try:
+            saved = runtime.intentions.adopt(room_name, cand, req.id, req.name)
+        except KeyError:
+            raise HTTPException(404, f"Unknown state: {req.id}")
+        except IntentionError as exc:
+            raise HTTPException(400, str(exc))
+        runtime.step_intention(room_name)
+    return {**await room_found(room_name), "saved": saved}
 
 
 @app.get("/api/luxie/{room_name}/corrections")
@@ -997,6 +1038,9 @@ async def switchboard_states(room_name: str) -> dict[str, Any]:
     _room_or_404(room_name)
     out = runtime.datalab.states(room_name)
     out["roles"] = list(runtime.rooms[room_name].bulbs)
+    named = [(i.name, i.patterns[room_name]) for i in runtime.intentions.all() if i.patterns.get(room_name)]
+    for st in out["states"]:  # a pattern that became a state goes by that state's name
+        st["name"] = next((n for n, keys in named if keys_match(st["keys"], keys)), st["name"])
     runtime.current_inputs(room_name)
     out["live"] = runtime.live_state(room_name)
     return out

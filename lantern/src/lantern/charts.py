@@ -51,14 +51,14 @@ def _any(vals: list[Any]) -> int | None:
 class Charts:
     """`light` is one light group, or None for the room: its brightest light, leaving out plain on/off ones."""
 
-    def __init__(self, rt: Any, room: str, light: str | None = None) -> None:
+    def __init__(self, rt: Any, room: str, light: str | None = None, every: bool = False) -> None:
         self.rt, self.room, self.light = rt, room, light
         self.house: HouseModel | None = rt.house_model()
         rcfg = rt.rooms[room]
         rm = self.house.rooms.get(room) if self.house else None
         standard = rm is not None and rm.engine == "standard"
         switches = {r for r, ls in rm.lights.items() if ls.curve == "switch"} if standard else set()
-        self.roles = [light] if light else ([r for r in rcfg.bulbs if r not in switches] or list(rcfg.bulbs))
+        self.roles = [light] if light else list(rcfg.bulbs) if every else ([r for r in rcfg.bulbs if r not in switches] or list(rcfg.bulbs))
         self.rcfg = rcfg.model_copy(update={"bulbs": {r: rcfg.bulbs[r] for r in self.roles}})
         # Watching one light means asking what it does when you're where it belongs (at the desk, say)
         self.own_zone = self.house.owner(room, light)[0] if light and standard else None
@@ -66,10 +66,14 @@ class Charts:
 
     # ---- planned
     def plan(self, t: datetime, slot: dict[str, Any] | None = None) -> float | None:
+        return max(self.levels(t, slot).values(), default=None)
+
+    def levels(self, t: datetime, slot: dict[str, Any] | None = None) -> dict[str, float]:
+        """What the curve would give each light at that moment. Empty when there's nothing to go on."""
         slot = slot or {}
         sun, lux = self.rt.sun_at(t), slot.get("lux_in")
         if sun is None and lux is None:
-            return None
+            return {}
         zones = {z: True for z in (slot.get("zones") or [])}
         if self.own_zone:
             zones[self.own_zone] = True
@@ -87,7 +91,7 @@ class Charts:
             inp.darkness = standard_darkness(self.house, self.rt.rooms[self.room], inp)[0]
         ev = resolve_room(self.rcfg, self.rt.schemas, inp, t, overlay_weights={}, seasonal=self.rt.seasonal_now(t),
                           house=self.house)
-        return max((float(r.brightness_pct) for r in ev.roles.values() if not r.hands_off), default=None)
+        return {k: float(r.brightness_pct) for k, r in ev.roles.items() if not r.hands_off}
 
     def _actual(self, slot: dict[str, Any]) -> float | None:
         vals = [v for r, v in (slot.get("lights") or {}).items() if r in self.roles and v is not None]

@@ -301,14 +301,17 @@ def discover_states(slots: list[dict[str, Any]], max_states: int = 28,
             "keys": keys,
             "merged_from": len(keys),
             "links": state_links,
+            # How far its own members sit from the centre: anything well beyond that is not this pattern
+            "reach": round(max(math.sqrt(_d2(vectorize(context_key(s, zones)), cent)) for s in mem), 4),
         })
     return {"k": k, "silhouette": round(score, 3), "zones": zones, "states": states,
             "tried": [{"k": c[0], "silhouette": round(c[1], 3)} for c in candidates]}
 
 
 def assign_state(model: dict[str, Any], s: dict[str, Any]) -> int | None:
-    """Nearest discovered state for a live context."""
+    """Nearest discovered state for a live context, or None when it's unlike anything that state has contained."""
     if not model.get("states"):
         return None
     v = vectorize(context_key(s, model.get("zones", [])))
-    return min(model["states"], key=lambda st: _d2(v, st["centroid"]))["id"]
+    st = min(model["states"], key=lambda x: _d2(v, x["centroid"]))
+    return st["id"] if math.sqrt(_d2(v, st["centroid"])) <= st.get("reach", math.inf) * 1.1 else None

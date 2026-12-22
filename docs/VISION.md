@@ -39,7 +39,7 @@ New work has to pass all of these. If it can't, it waits.
 | **1 · Data** *(we are here)* | Trustworthy record of what the house did, plus the core loop running in **dry run** so you can compare "would do" against reality | A week of real history imported; the timeline shows presence, lux and real light levels; the dry-run trace looks right |
 | **2 · Presence** | Room/zone presence you can trust (clear delays, zone ownership, signals) | Presence on the timeline matches what you remember |
 | **3 · Lighting** | Dry run off: the core loop drives the bulbs | A week with no "why did it do that?" |
-| **4 · Learning** | States, intentions and seasonal tuning feed back into the curve | Suggestions you accept, never silent changes |
+| **4 · Learning** | States and seasonal tuning feed back into the curve | Suggestions you accept, never silent changes |
 
 ## Inventory (audit of v0.6.0, cut in v0.7.0)
 
@@ -81,21 +81,29 @@ New work has to pass all of these. If it can't, it waits.
 | Yearly sun model + seasonal lift | Real maths; off by default; tuning belongs in Phase 3/4 |
 | Legacy rules engine, overlays YAML studio, rule add/remove | Kept as the fallback engine; editing UI hidden |
 
-## Pages (v0.13.0)
+## Pages (v0.14.0)
 
 | Page | Holds |
 |---|---|
 | **Home** | Rooms, what you're doing in each, adding a room, lights changed by something else |
 | **Charts** | Day, week and year, planned against actual |
-| **Setup** | Room, sensors (with live readings), lights, intentions |
+| **Setup** | Room, sensors (with live readings), lights, states (yours, and ones found in your history) |
 | **Tune** | The curve, "why, right now", lamps and daylight, each light, your day, the year |
 | **More** | Data (coverage, timeline, storage), Patterns (what goes together), Log |
 
 Cut in v0.13.0, because nothing used them: OPNsense and network devices, sensor profiles, entities attached to "home",
-activities (intentions replaced them) and a light sensor per zone.
+activities (states replaced them) and a light sensor per zone.
 
 API: dead endpoints removed. Every number on screen comes from Home Assistant or your
 history; offline, the screens say so.
+
+## States: one idea, three steps
+
+A state joins what used to be two things: patterns Lantern learned and intentions you made up.
+
+1. **Find and name** *(built, v0.14.0)*: Lantern spots something you do, you name it, each light gets its own level.
+2. **Predict**: today's expected states next to what happened, scored against "same as usual at this time".
+3. **Act**: it asks first, and offers to start a state by itself only once it's reliably right about it.
 
 ## Charts (built)
 
@@ -106,7 +114,7 @@ separate.
 
 ## The Activity layer (original proposal)
 
-> **Built in a simpler form as intentions** (docs/STANDARD.md §6): house-wide, chosen per room, and a *share* of the
+> **Built in a simpler form as states** (docs/STANDARD.md §6): house-wide, chosen per room, and a *share* of the
 > one general curve instead of a library of separate curves. Per-zone activities are still open.
 
 The structure gains one level: **HOME › ROOM › ZONE › ACTIVITY**. An activity is something you *do* in a zone

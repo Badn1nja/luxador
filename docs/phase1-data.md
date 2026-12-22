@@ -133,7 +133,7 @@ against (and learned from) what you actually did.
 
 ## Learned patterns
 
-**More › Patterns** has a keyboard-first, terminal-style page over the discovered states:
+**More › Patterns** has a keyboard-first, terminal-style page over the learned patterns (the evidence behind *Setup › States*):
 
 | Key | Does |
 |---|---|

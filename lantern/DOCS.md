@@ -17,6 +17,13 @@ Lights that follow presence and darkness, learned from your house. Open it from 
 - If a sensor sits somewhere dim, give the room its own "dark" and "bright enough" points in **Setup › Sensors**.
 - Home Assistant access is automatic (Supervisor token); no URL or token needed.
 
+## States
+
+A state is something you do in a room, such as Film or Relax, as a share of the light it would normally get. In
+**Setup › States**, Lantern also lists things it found in your history that differ from your usual. Name one and it
+becomes a state, with a level for each light. It won't start by itself unless you add a trigger. If Adaptive Lighting is
+installed, Lantern only learns which lights you use from old history, because it can't tell who chose the brightness.
+
 ## Options
 
 | Option | What |

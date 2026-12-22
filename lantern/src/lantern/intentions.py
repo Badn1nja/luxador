@@ -93,6 +93,8 @@ class Intention(BaseModel):
     scale: float = Field(1.0, ge=0.05, le=1.5)               # × the usual level
     kelvin_offset: int = Field(0, ge=-2000, le=2000)         # warmer (−) / cooler (+) than usual
     off: dict[str, list[str]] = Field(default_factory=dict)  # room -> light groups that stay off meanwhile
+    levels: dict[str, dict[str, float]] = Field(default_factory=dict)  # room -> light -> its own share, instead of scale
+    patterns: dict[str, list[list[float]]] = Field(default_factory=dict)  # room -> the learned patterns this names
     triggers: list[Trigger] = Field(default_factory=list)
     priority: int = 0
     updated: str = ""
@@ -103,6 +105,17 @@ class Intention(BaseModel):
         if v == NORMAL:
             raise ValueError("'normal' is built in: it's the plain curve")
         return v
+
+    @field_validator("levels")
+    @classmethod
+    def _shares(cls, v: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+        if any(not 0.05 <= x <= 1.5 for lights in v.values() for x in lights.values()):
+            raise ValueError("each light's share must be between 0.05 and 1.5")
+        return v
+
+    def share(self, room: str, light: str) -> float | None:
+        """This light's share of normal here. None = it stays off."""
+        return None if light in self.off.get(room, []) else self.levels.get(room, {}).get(light, self.scale)
 
 
 SEEDS = [
@@ -204,7 +217,7 @@ class IntentionEngine:
         base = old.model_dump() if old else {"id": iid, "name": iid.replace("_", " ").capitalize(),
                                              "priority": max((i.priority for i in self.all()), default=0) + 10}
         merged = {**base, **{k: v for k, v in fields.items() if v is not None}, "id": iid}
-        if old is None or merged.get("scale") != old.scale:  # tuning starts afresh from a new level
+        if old is None or merged.get("scale") != old.scale or merged.get("levels") != old.levels:  # tuning starts afresh from a new level
             merged["updated"] = datetime.now(timezone.utc).isoformat()
         try:
             new = Intention.model_validate(merged)
@@ -290,9 +303,10 @@ class IntentionEngine:
         if not cur:
             return None
         if cur["id"] == NORMAL:
-            return {**cur, "name": "Normal", "scale": 1.0, "kelvin_offset": 0, "off": []}
+            return {**cur, "name": "Normal", "scale": 1.0, "kelvin_offset": 0, "off": [], "levels": {}}
         i = self.get(cur["id"])
-        return {**cur, "name": i.name, "scale": i.scale, "kelvin_offset": i.kelvin_offset, "off": i.off.get(room, [])} if i else None
+        return {**cur, "name": i.name, "scale": i.scale, "kelvin_offset": i.kelvin_offset, "off": i.off.get(room, []),
+                "levels": i.levels.get(room, {})} if i else None
 
     # ---- the guess engine
     def person_changed(self, room: str, correction_id: int, now: datetime | None = None) -> None:
@@ -324,7 +338,10 @@ class IntentionEngine:
         for i in self.all():
             mine = [e for e in log if e["intention"] == i.id]
             yes = [e["context"] for e in mine if e["source"] in ("chosen", "guess", "named") and not _slip(e)]
-            conf, why = score(ratio, i.scale, ctx, yes, [e["context"] for e in mine if e["source"] == "rejected"])
+            share = i.share(room, corr["role"])
+            if share is None:
+                continue  # this light is off during it, so a level says nothing for it
+            conf, why = score(ratio, share, ctx, yes, [e["context"] for e in mine if e["source"] == "rejected"])
             if conf >= ASK_AT and (best is None or conf > best["confidence"]):
                 best = {"kind": "known", "id": i.id, "name": i.name, "confidence": conf, "why": why}
         return best or self._unnamed(room, corr, ratio, ctx, log)
@@ -363,10 +380,10 @@ class IntentionEngine:
             from .structure import slug
 
             if not (name or "").strip():
-                raise IntentionError("give it a name first")
+                raise IntentionError("Give it a name first.")
             iid = slug(name)
             if iid == NORMAL or self.get(iid):
-                raise IntentionError(f"there already is an intention called {name.strip()!r}")
+                raise IntentionError(f"There's already a state called {name.strip()!r}")
             self.save(iid, {"name": name.strip(), "scale": g["scale"]})
             for d in g["days"]:  # the earlier days were this too, so next time it can be recognised
                 if d != _date(g["context"]):
@@ -374,6 +391,42 @@ class IntentionEngine:
                                              now, closed=True)
         self.choose(room, iid, source="guess", now=now)
         return iid
+
+    def adopt(self, room: str, cand: dict[str, Any], iid: str | None = None, name: str | None = None,
+              now: datetime | None = None) -> dict[str, Any]:
+        """A pattern found in the history becomes a state, or part of one you already have. Returns what was kept as it was."""
+        off = [x["light"] for x in cand["lights"] if x["use"] == "off"]
+        levels = {x["light"]: x["level"] for x in cand["lights"] if x["level"] is not None}
+        old = self.get(iid) if iid else None
+        if iid and not old:
+            raise KeyError(iid)
+        if not old:
+            from .structure import slug
+
+            if not (name or "").strip():
+                raise IntentionError("Give it a name first.")
+            iid = slug(name)
+            if not iid or iid == NORMAL or self.get(iid):
+                raise IntentionError(f"There's already a state called {name.strip()!r}: pick it from the list instead")
+            # Other lights and rooms lean the same way, or not at all if only on/off was learned
+            fields: dict[str, Any] = {"name": name.strip(), "scale": round(median(levels.values()), 2) if levels else 1.0}
+            had_off, had, seen = [], {}, []
+        else:
+            fields = {}
+            had_off, had, seen = old.off.get(room, []), old.levels.get(room, {}), old.patterns.get(room, [])
+        # What you already set for a light stands: two patterns are never averaged into something neither of them was
+        mine = {*had_off, *had}
+        kept = sorted(mine & {*off, *levels})
+        new = self.save(iid, {
+            **fields,
+            "off": {**(old.off if old else {}), room: [*had_off, *(x for x in off if x not in mine)]},
+            "levels": {**(old.levels if old else {}), room: {**{k: v for k, v in levels.items() if k not in mine}, **had}},
+            "patterns": {**(old.patterns if old else {}), room: [*seen, *cand["keys"]]}})
+        now = now or datetime.now(timezone.utc)
+        for d in cand["dates"][-14:]:  # those days were this too, so the guess engine can recognise the next one
+            self.store.log_intention(room, iid, "named", {"local": f"{d}T{cand['at']}", "media": "playing" if cand["tv"] else "off"},
+                                     now, closed=True)
+        return {"id": iid, "name": new.name, "kept": kept}
 
     def question(self, room: str) -> dict[str, Any] | None:
         g = self._guess.get(room)
@@ -387,32 +440,39 @@ class IntentionEngine:
         corrs = self.store.load_corrections(room, limit=2000)
         out = []
         for i in self.all():
-            days: dict[str, list[float]] = {}
-            since = max(i.updated, dismissed.get(i.id, ""))
-            for c in corrs:
-                r = ratio_of(c)
-                if r and c["kind"] == "user" and c["context"].get("intention") == i.id and c["ts"] > since:
-                    days.setdefault(_date(c["context"]), []).append(r)
-            vals = [median(v) for v in days.values()]
-            if len(vals) < MIN_DAYS:
-                continue
-            new = round(max(0.05, min(1.5, median(vals))), 2)
-            agree = sum(1 for v in vals if (v > i.scale) == (new > i.scale)) / len(vals)
-            if abs(math.log(new / i.scale)) >= 0.12 and agree >= 0.75:
-                out.append({"id": i.id, "name": i.name, "from": i.scale, "to": new, "days": len(vals),
-                            "why": f"on {len(vals)} days you made it {'brighter' if new > i.scale else 'dimmer'} yourself"})
+            own = i.levels.get(room, {})
+            for light in (None, *own):  # a light with its own share is judged on its own
+                now_at, tag = (own[light], f"{i.id}/{light}") if light else (i.scale, i.id)
+                days: dict[str, list[float]] = {}
+                since = max(i.updated, dismissed.get(tag, ""))
+                for c in corrs:
+                    r = ratio_of(c)
+                    if r and c["kind"] == "user" and c["context"].get("intention") == i.id and c["ts"] > since \
+                            and (c["role"] == light if light else c["role"] not in own):
+                        days.setdefault(_date(c["context"]), []).append(r)
+                vals = [median(v) for v in days.values()]
+                if len(vals) < MIN_DAYS:
+                    continue
+                new = round(max(0.05, min(1.5, median(vals))), 2)
+                agree = sum(1 for v in vals if (v > now_at) == (new > now_at)) / len(vals)
+                if abs(math.log(new / now_at)) >= 0.12 and agree >= 0.75:
+                    out.append({"id": i.id, "name": i.name, "light": light, "from": now_at, "to": new, "days": len(vals),
+                                "why": f"on {len(vals)} days you made it {'brighter' if new > now_at else 'dimmer'} yourself"})
         return out
 
-    def settle_suggestion(self, room: str, iid: str, accept: bool) -> None:
-        s = next((x for x in self.suggestions(room) if x["id"] == iid), None)
+    def settle_suggestion(self, room: str, iid: str, accept: bool, light: str | None = None) -> None:
+        s = next((x for x in self.suggestions(room) if x["id"] == iid and x["light"] == light), None)
         if not s:
             raise KeyError(iid)
-        if accept:
+        if accept and light:
+            levels = self.get(iid).levels
+            self.save(iid, {"levels": {**levels, room: {**levels[room], light: s["to"]}}})
+        elif accept:
             self.save(iid, {"scale": s["to"]})
         else:
             m = self.store.load_model(room, "intention_dismissed")
             seen = json.loads(m[1]) if m else {}
-            seen[iid] = datetime.now(timezone.utc).isoformat()
+            seen[f"{iid}/{light}" if light else iid] = datetime.now(timezone.utc).isoformat()
             self.store.save_model(room, "intention_dismissed", json.dumps(seen))
 
 

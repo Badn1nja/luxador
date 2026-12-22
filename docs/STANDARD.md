@@ -90,9 +90,9 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 3. **UI settings** (stored in Lantern's database)
 4. **Locks**: a locked setting can't be changed by 3, by a reset, or by any future auto-tuning, until unlocked.
 
-At run time, on top of the settings: the room's **intention** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
+At run time, on top of the settings: the room's **state** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
 out), then **manual nudges** (decay away over the half-life), then **pins** from learned patterns
-(pinned / off / ignore for a light in a discovered state).
+(pinned / off / ignore for a light in a learned pattern; a moment unlike any pattern matches none).
 
 ## 4. The pipeline (every tick, every light)
 
@@ -104,11 +104,11 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 | 2 | `darkness` | `d` from ambient lux (or the sun), smoothed so a passing cloud doesn't flick lights |
 | 3 | `curve` | general curve → base level; night cap in the night window |
 | 4 | `light` | the light's curve mode, × scale, + offset |
-| 4b | `intention` | Relax, Film, Yoga…: × its share of the usual level, warmer/cooler, or off for lights it silences. `fixed` and `switch` lights keep their level |
+| 4b | `intention` | the state (Relax, Film, Yoga…): × its share of the usual level, or the light's own share, warmer/cooler, or off for lights it silences. `fixed` and `switch` lights keep their level |
 | 5 | `layers` | TV / party / sleep / wake blended by weight; seasonal lift |
 | 6 | `manual` | the decaying punch from a manual change |
 | 7 | `clamp` | the light's min/max |
-| 8 | `pins` | pattern pin / off / ignore for the current state |
+| 8 | `pins` | pattern pin / off / ignore, when the moment fits a learned pattern |
 | 9 | `output` | fade time (soft start/stop); only sent if it changed |
 
 ## 5. Invariants (always true; tested)
@@ -119,9 +119,9 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 * Dry run sends nothing to Home Assistant.
 * An unchanged target is never re-sent.
 
-## 6. Intentions
+## 6. States
 
-An intention is what someone is doing, as a **lean on the general curve**, never a fixed level: Relax = × 0.5 gives
+(Called *intentions* in the code and API.) A state is what someone is doing, as a **lean on the general curve**, never a fixed level: Relax = × 0.5 gives
 30 % when the curve says 60 %, and 40 % when it says 80 %. In a room bright enough to need no light, it stays off.
 
 | Setting | Default | Range | Meaning |
@@ -129,15 +129,28 @@ An intention is what someone is doing, as a **lean on the general curve**, never
 | `scale` | 1.0 | 0.05–1.5 | share of the usual level (the night cap and each light's `max_pct` still apply) |
 | `kelvin_offset` | 0 | −2000–2000 | warmer (−) / cooler (+) than usual, for lights that follow the colour schema |
 | `off` | {} | room → light groups | lights that stay off meanwhile |
+| `levels` | {} | room → light → 0.05–1.5 | a light's own share, used instead of `scale` |
+| `patterns` | {} | room → learned patterns | the patterns in your history this state names |
 | `triggers` | [] | `media` · `entity` · `schedule` | what starts it by itself |
 
 **Who wins:** a person's choice (until the room empties, at most 6 h) › triggers, by priority › none. Choosing *Normal*
-also holds off the triggers. While an intention is on, layers that react to media (`media == playing`) step aside.
+also holds off the triggers. While a state is on, layers that react to media (`media == playing`) step aside.
 
-**Guesses only ask.** They need a change by a known Home Assistant user, at a level close to the intention's, in a
-situation where that intention was chosen on earlier days. Changes by Lantern, Adaptive Lighting, automations or unknown
-devices are never clues. The same change on 3 days that matches nothing is offered as a new intention. Changes made
-*during* an intention on 3 days are offered as its new `scale`.
+**Guesses only ask.** They need a change by a known Home Assistant user, at a level close to the state's, in a
+situation where that state was chosen on earlier days. Changes by Lantern, Adaptive Lighting, automations or unknown
+devices are never clues. The same change on 3 days that matches nothing is offered as a new state. Changes made
+*during* a state on 3 days are offered as its new `scale`, or as that light's new share if it has its own.
+
+**Found in the history** (`found.py`). A learned pattern is offered for naming when, on at least 3 days, you use the
+lights differently from your usual in that room. Each light's level is what it was, divided by what the curve would have
+given at that same moment; "usual" is the same thing across every pattern. What counts:
+
+* Levels Lantern set never count. Which lights are on or off counts from anyone else.
+* How bright counts only if a person or an unknown device set it, or if nobody knows who did and the house has no
+  Adaptive Lighting. Otherwise only on and off are learned, and the page says so.
+* Days that disagree are not averaged: that light is left alone.
+* Naming one makes a state, or adds to one you have; what you already set for a light is kept. It never starts by itself
+  until you add a trigger. "It's nothing" is remembered.
 
 ## 7. Serviceability
 

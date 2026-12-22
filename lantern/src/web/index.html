@@ -508,11 +508,11 @@
         <div class="tui" id="tui" tabindex="0" aria-label="Learned patterns. Keys: up/down select, space mark, m merge, u unmerge, n name, 1-9 pick bulb, l p o i set mode, x lock">
           <div class="tui-body">
           <div class="tui-pane tui-list">
-            <div class="tui-pane-title">STATES <span id="swMeta" class="tui-dim"></span></div>
-            <div id="swList" role="listbox" aria-label="Discovered states"></div>
+            <div class="tui-pane-title">PATTERNS <span id="swMeta" class="tui-dim"></span></div>
+            <div id="swList" role="listbox" aria-label="Learned patterns"></div>
           </div>
           <div class="tui-pane tui-detail">
-            <div class="tui-pane-title" id="swDetailTitle">STATE</div>
+            <div class="tui-pane-title" id="swDetailTitle">PATTERN</div>
             <div id="swDetail"></div>
           </div>
         </div>
@@ -1016,7 +1016,7 @@
       DL.year = y; renderYear(y);
     }
 
-    // ===================================================================== LUXIE SWITCHBOARD
+    // ===================================================================== LEARNED PATTERNS
     const SW = { states: [], roles: [], sel: 0, marked: new Set(), role: 0, live: null, detail: null };
     const SPARK = "▁▂▃▄▅▆▇█";
     const spark = (vals) => { const mx = Math.max(1, ...vals.map(v => v || 0)); return vals.map(v => v ? SPARK[Math.min(7, Math.floor((v / mx) * 7.99))] : "·").join(""); };
@@ -1039,7 +1039,7 @@
     function renderSwList() {
       const host = document.getElementById("swList");
       if (!SW.states.length) {
-        host.innerHTML = `<div class="tui-dim">No states yet.</div>`;
+        host.innerHTML = `<div class="tui-dim">No patterns yet.</div>`;
         patternSays("Nothing learned yet. Import some history first, under <b>More › Data</b>.");
         return;
       }
@@ -1062,7 +1062,7 @@
 
     function renderSwDetail() {
       const d = SW.detail, st = d.state;
-      document.getElementById("swDetailTitle").innerHTML = `STATE ${String(st.id).padStart(2, "0")} <span class="tui-dim">· ${esc(st.description)}</span>`;
+      document.getElementById("swDetailTitle").innerHTML = `PATTERN ${String(st.id).padStart(2, "0")} <span class="tui-dim">· ${esc(st.description)}</span>`;
       const days = ["M", "T", "W", "T", "F", "S", "S"];
       const sunOrder = ["night", "twilight", "low", "high"];
       const rows = SW.roles.map((role, k) => {
@@ -1092,10 +1092,10 @@
           <div><span class="sw-k">lux in</span><span class="sw-spark">${spark(d.lux_in_by_hour.map(v => v || 0))}</span> <span class="tui-dim">median by hour</span></div>
           <div><span class="sw-k">recent</span><span class="sw-spark">${spark(d.recent_days.map(x => x.minutes))}</span> <span class="tui-dim">${d.recent_days.length ? `${d.recent_days[0].date} → ${d.recent_days[d.recent_days.length - 1].date}` : "—"}</span></div>
         </div>
-        <div class="tui-pane-title">BULBS IN THIS STATE <span class="tui-dim">L learned · P pinned · O off · I ignore (hands off)</span></div>
+        <div class="tui-pane-title">BULBS IN THIS PATTERN <span class="tui-dim">L learned · P pinned · O off · I ignore (hands off)</span></div>
         <table class="sw-bulbs"><tbody>${rows}</tbody></table>`;
       const pinned = Object.values(st.links || {}).filter(l => l.mode === "pinned").length;
-      patternSays(`<span class="tui-dim">State ${st.id} covers ${Math.round(st.share * 100)}% of the time${pinned ? `, and you've pinned ${pinned} bulb${pinned > 1 ? "s" : ""} here` : ""}.${SW.marked.size ? ` ${SW.marked.size} marked for merging (press m).` : ""}</span>`);
+      patternSays(`<span class="tui-dim">Pattern ${st.id} covers ${Math.round(st.share * 100)}% of the time${pinned ? `, and you've pinned ${pinned} bulb${pinned > 1 ? "s" : ""} here` : ""}.${SW.marked.size ? ` ${SW.marked.size} marked for merging (press m).` : ""}</span>`);
     }
 
     function swSelect(i) { SW.sel = i; renderSwList(); loadSwDetail(); }
@@ -1111,7 +1111,7 @@
       const cur = st.links?.[role];
       let brightness = null, kelvin = null;
       if (mode === "pinned") {
-        const v = await uiAsk(`Pin ${role} in state ${st.id} to what brightness %? (optionally "40 2700" for kelvin)`, { input: true, value: cur?.brightness ?? Math.round(st.lights?.[role]?.median_when_on || 50), ok: "Pin" });
+        const v = await uiAsk(`Pin ${role} in pattern ${st.id} to what brightness %? (optionally "40 2700" for kelvin)`, { input: true, value: cur?.brightness ?? Math.round(st.lights?.[role]?.median_when_on || 50), ok: "Pin" });
         if (!v) return;
         [brightness, kelvin] = v.trim().split(/\s+/).map(Number);
       }
@@ -1124,7 +1124,7 @@
     }
     async function swMerge() {
       const ids = [...SW.marked];
-      if (ids.length < 2) { patternSays("Mark at least two states with <b>space</b>, then press <b>m</b> to merge them."); return; }
+      if (ids.length < 2) { patternSays("Mark at least two patterns with <b>space</b>, then press <b>m</b> to merge them."); return; }
       patternSays("Merging…");
       if (await swPost(`./api/luxie/${ROOM}/states/merge`, { ids })) { SW.marked.clear(); loadSwitch(false); }
     }
@@ -1135,7 +1135,7 @@
     }
     async function swName() {
       const st = SW.states[SW.sel];
-      const v = await uiAsk(`Name state ${st.id} (${st.description})`, { input: true, value: st.name || "", ok: "Save" });
+      const v = await uiAsk(`Name pattern ${st.id} (${st.description})`, { input: true, value: st.name || "", ok: "Save" });
       if (v === null) return;
       await swPost(`./api/datalab/${ROOM}/states/${st.id}/name`, { name: v });
       loadSwitch();
@@ -1348,7 +1348,7 @@
       document.getElementById("stdNowMeta").textContent = st?.inputs ? `${st.inputs.occupied ? "occupied" : "empty"} · ${st.inputs.lux_source === "unavailable" ? "going by the sun" : `${Math.round(st.inputs.ambient_lux)} lx`} · ${st.ha_connected ? "live" : "not connected"}` : "";
       host.innerHTML = Object.values(roles).map((r, k) => {
         const tr = r.breakdown.trace || [];
-        const steps = tr.length ? tr.map(t => `<span class="st" title="${esc(t.note || "")}"><b>${t.stage}</b>${t.out == null ? esc(t.note || "") : t.stage === "darkness" ? t.out : `${Math.round(t.out)}%`}</span>`).join("→")
+        const steps = tr.length ? tr.map(t => `<span class="st" title="${esc(t.note || "")}"><b>${t.stage === "intention" ? "state" : t.stage}</b>${t.out == null ? esc(t.note || "") : t.stage === "darkness" ? t.out : `${Math.round(t.out)}%`}</span>`).join("→")
           : `<span class="muted">${esc(r.breakdown.rule_matched)}</span>`;
         return `<div><strong><span class="sw-dot" style="background:${seriesColor(k)}"></span>${esc(r.role)}</strong> <span class="muted">${r.zone ? "· " + esc(r.zone) : ""}</span>
           <span style="float:right">${r.hands_off ? "hands off" : r.on ? r.brightness_pct + "%" : "off"}</span>
@@ -1516,7 +1516,7 @@
         `<tr><td colspan="4" class="muted">${data.ha_connected ? "Nothing else has touched these lights in 24 h." : "Needs Home Assistant connected."}</td></tr>`;
     }
 
-    // ===================================================================== INTENTIONS (what you're doing)
+    // ===================================================================== STATES (what you're doing; 'intention' in the code)
     async function loadIntentions() {
       for (const box of document.querySelectorAll("[data-intention]")) {
         const res = await fetch(`./api/rooms/${box.dataset.intention}/intention`);
@@ -1548,20 +1548,73 @@
           ${g.kind === "new" ? `<input aria-label="Name for this" placeholder="Name it, e.g. Reading" maxlength="40" /> ` : ""}
           <button class="btn primary" onclick='inDo(this, "guess", {yes: true, name: this.parentNode.querySelector("input")?.value || null})'>${g.kind === "new" ? "Save it" : "Yes"}</button>
           <button class="btn" onclick='inDo(this, "guess", {yes: false})'>No</button></div>` : ""}
-        ${d.suggestions.map(s => `<div class="in-ask"><strong>Change ${esc(s.name)} from ${pct(s.from)} to ${pct(s.to)} of normal?</strong>
+        ${d.suggestions.map(s => `<div class="in-ask"><strong>${s.light ? `During ${esc(s.name)}, change ${esc(s.light)}` : `Change ${esc(s.name)}`} from ${pct(s.from)} to ${pct(s.to)} of normal?</strong>
           <div class="muted" style="margin:4px 0 8px;">${esc(s.why)}</div>
-          <button class="btn primary" onclick='inDo(this, "suggestions/${s.id}", {accept: true})'>Change it</button>
-          <button class="btn" onclick='inDo(this, "suggestions/${s.id}", {accept: false})'>Keep ${pct(s.from)}</button></div>`).join("")}
+          <button class="btn primary" onclick='inDo(this, "suggestions/${s.id}", {accept: true, light: ${s.light ? `"${esc(s.light)}"` : "null"}})'>Change it</button>
+          <button class="btn" onclick='inDo(this, "suggestions/${s.id}", {accept: false, light: ${s.light ? `"${esc(s.light)}"` : "null"}})'>Keep ${pct(s.from)}</button></div>`).join("")}
+        ${d.found ? `<div class="muted" style="margin-top:6px;">🔎 <a href="#" style="color:var(--teal)" onclick="openStates('${esc(box.dataset.intention)}');return false;">${d.found === 1 ? "One thing" : `${d.found} things`} you seem to do here</a> ${d.found === 1 ? "has" : "have"} no name yet.</div>` : ""}
         <div class="in-err" role="alert" style="color:var(--red);font-size:.8rem;"></div>`;
     }
 
-    // Setup: the library. An intention is a share of the usual light, never a fixed level.
-    const IN = { list: [], days: [] };
+    function openStates(room) { selectRoom(room); document.getElementById("roomPicker").value = room; SU.tab = "intentions"; showMainView("setup"); }
+
+    // ---- Found in your history: a pattern without a name. Naming it makes it a state.
+    const FD = { room: null, data: null, note: "" };
+    async function fdLoad() {
+      const room = ROOM;
+      const d = await fetch(`./api/rooms/${room}/found`).then(r => r.ok ? r.json() : null).catch(() => null);
+      if (room !== ROOM) return;
+      if (FD.room !== room) FD.note = "";
+      FD.room = room; FD.data = d; fdRender();
+    }
+    const fdHours = (s) => esc(s[0].toUpperCase() + s.slice(1)).replace(/(\d\d)–(\d\d)/g, "$1:00–$2:00");
+    function fdLight(x) {
+      const pct = x.level == null ? "" : `about ${Math.round(x.level * 100)}% of normal`;
+      return `<li><strong>${esc(x.light)}</strong>: ${x.use === "off" ? "off" : x.use === "varies" ? "varies, so it's left alone" : pct || "on"}</li>`;
+    }
+    function fdRender() {
+      const host = document.getElementById("fdHost");
+      if (!host) return;
+      const d = FD.data;
+      if (!d) { host.innerHTML = ""; return; }
+      const note = FD.note ? `<div role="status" style="color:var(--green);margin-bottom:8px;">${FD.note}</div>` : "";
+      if (!d.found.length) {
+        host.innerHTML = note + `<div class="muted">${d.days_of_history < 3 ? "Lantern needs at least 3 days of history to spot what you do here. Import it under <strong>More › Data</strong>." : "Nothing new stands out from what you usually do here. It looks again every hour."}</div>`;
+        return;
+      }
+      host.innerHTML = note + d.found.map((c, k) => { const quiet = c.lights.filter(x => x.usual); return `<div class="in-ask" data-k="${k}">
+          <strong>${fdHours(c.when)}</strong>
+          <div class="muted">On ${c.days} days, about ${c.minutes_a_day >= 90 ? `${Math.round(c.minutes_a_day / 30) / 2} hours` : `${c.minutes_a_day} minutes`} each</div>
+          <ul>${c.lights.filter(x => !x.usual).map(fdLight).join("")}${quiet.length ? `<li class="muted">Off, as they usually are: ${quiet.map(x => esc(x.light)).join(", ")}</li>` : ""}</ul>
+          ${c.brightness_unsure ? `<div class="muted" style="margin-bottom:8px;">Something else, probably Adaptive Lighting, was setting the brightness, so only on and off are used.</div>` : ""}
+          <div class="su-chips"><label style="flex:1 1 170px;">What is this?<select data-id onchange="this.closest('.in-ask').querySelector('[data-new]').hidden = !!this.value"><option value="">Something new</option>${IN.list.map(i => `<option value="${i.id}">Part of ${esc(i.name)}</option>`).join("")}</select></label>
+            <label data-new style="flex:1 1 170px;">Name<input data-name maxlength="40" placeholder="e.g. ${c.tv ? "TV evening" : "Reading"}"/></label></div>
+          <div class="su-chips" style="margin-top:10px;"><button class="btn primary" onclick="fdSave(this, true)">Save</button><button class="btn" onclick="fdSave(this, false)">It's nothing</button></div>
+          <div class="fd-err" role="alert" style="color:var(--red);font-size:.8rem;"></div></div>`; }).join("")
+        + (d.more ? `<div class="muted">${d.more} more after these.</div>` : "");
+    }
+    async function fdSave(btn, yes) {
+      const box = btn.closest(".in-ask"), c = FD.data.found[+box.dataset.k], id = box.querySelector("[data-id]").value, name = box.querySelector("[data-name]").value.trim();
+      const err = box.querySelector(".fd-err");
+      if (yes && !id && !name) { err.textContent = "Give it a name first."; box.querySelector("[data-name]").focus(); return; }
+      const res = await fetch(`./api/rooms/${ROOM}/found`, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ key: c.key, ...(yes ? id ? { id } : { name } : {}) }) }).catch(() => null);
+      const out = await res?.json().catch(() => ({}));
+      if (res?.status === 409) { FD.note = "Your history was just updated, so here's a fresh look."; return fdLoad(); }
+      if (!res?.ok) { err.textContent = String(out?.detail || "Lantern didn't answer. Try again."); return; }
+      const s = out.saved;
+      FD.note = s ? `Saved to <strong>${esc(s.name)}</strong>. Choose it on Home, or adjust it below.${s.kept.length ? ` Your own settings for ${s.kept.map(esc).join(", ")} were kept.` : ""}` : "OK, it won't ask about that one again.";
+      FD.data = out;
+      await inLoadSetup();
+    }
+
+    // Setup: the library. A state is a share of the usual light, never a fixed level.
+    const IN = { list: [], days: [], open: new Set() };
     async function inLoadSetup() {
       const d = await fetch("./api/intentions").then(r => r.json());
       IN.list = d.intentions; IN.days = d.weekdays;
       const host = document.getElementById("inSetup");
       if (host) host.innerHTML = inSetupHtml();
+      if (FD.room === ROOM) fdRender();
     }
     async function inSave(id, body, method = "PUT") {
       const res = await fetch(`./api/intentions/${id}`, { method, headers: {"Content-Type": "application/json"}, body: method === "PUT" ? JSON.stringify(body) : undefined });
@@ -1585,11 +1638,21 @@
     function inTrigKind(id, kind) {
       document.getElementById(`inT-${id}`).querySelectorAll("[data-for]").forEach(x => x.hidden = x.dataset.for !== kind);
     }
-    function inOff(id, light, on) {
-      const off = { ...inGet(id).off }, mine = new Set(off[ROOM] || []);
-      on ? mine.add(light) : mine.delete(light);
-      off[ROOM] = [...mine];
-      inSave(id, { off });
+    // One light in this room: its own share, off (0), or back to following the state's level (null)
+    function inLevel(id, light, v) {
+      const i = inGet(id), off = (i.off[ROOM] || []).filter(x => x !== light), levels = { ...(i.levels[ROOM] || {}) };
+      delete levels[light];
+      if (v === 0) off.push(light); else if (v !== null) levels[light] = v;
+      inSave(id, { off: { ...i.off, [ROOM]: off }, levels: { ...i.levels, [ROOM]: levels } });
+    }
+    function inLightsSay(i, lights) {
+      const own = lights.filter(l => (i.off[ROOM] || []).includes(l) || (i.levels[ROOM] || {})[l] != null);
+      return own.length ? `Set for this room: ${own.map(l => `${esc(l)} ${(i.off[ROOM] || []).includes(l) ? "off" : Math.round(i.levels[ROOM][l] * 100) + "%"}`).join(", ")}` : "Set each light in this room";
+    }
+    function inLightRow(i, l) {
+      const isOff = (i.off[ROOM] || []).includes(l), own = (i.levels[ROOM] || {})[l], v = isOff ? 0 : own ?? i.scale, js = `'${i.id}', '${esc(l)}'`;
+      return `<label><span class="t" title="${esc(l)}">${esc(l)}</span><input type="range" min="0" max="1.5" step="0.05" value="${v}" oninput="this.nextElementSibling.textContent=+this.value?Math.round(this.value*100)+'%':'off'" onchange="inLevel(${js}, +this.value)"/><span class="v">${isOff ? "off" : Math.round(v * 100) + "%"}</span>
+        ${isOff || own != null ? `<button class="lockbtn" title="Follow the level above" aria-label="${esc(l)}: follow the level above" onclick="inLevel(${js}, null)">↺</button>` : ""}</label>`;
     }
     async function inAdd() {
       const name = await uiAsk("What do you call it?", { input: true, placeholder: "e.g. Reading", ok: "Add" }) || "";
@@ -1606,8 +1669,8 @@
           <label><span class="t">Light level</span><input type="range" min="0.05" max="1.5" step="0.05" value="${i.scale}" oninput="this.nextElementSibling.textContent=Math.round(this.value*100)+'%'" onchange="inSave('${i.id}', {scale: +this.value})"/><span class="v">${Math.round(i.scale * 100)}%</span></label>
           <label><span class="t">Warmer / cooler</span><input type="range" min="-2000" max="2000" step="100" value="${i.kelvin_offset}" oninput="this.nextElementSibling.textContent=this.value+'K'" onchange="inSave('${i.id}', {kelvin_offset: +this.value})"/><span class="v">${i.kelvin_offset}K</span></label>
         </div>
-        <div class="muted" style="margin-top:8px;">Stays off in this room</div>
-        <div class="su-chips">${lights.map(l => `<label class="inline"><input type="checkbox" ${(i.off[ROOM] || []).includes(l) ? "checked" : ""} onchange="inOff('${i.id}', '${esc(l)}', this.checked)"/> ${esc(l)}</label>`).join("") || `<span class="muted">no lights yet</span>`}</div>
+        <details style="margin-top:10px;" ${IN.open.has(i.id) ? "open" : ""} ontoggle="IN.open[this.open ? 'add' : 'delete']('${i.id}')"><summary class="muted" style="cursor:pointer;">${inLightsSay(i, lights)}</summary>
+          <div class="std-ctl">${lights.map(l => inLightRow(i, l)).join("") || `<span class="muted">no lights yet</span>`}</div></details>
         <div class="muted" style="margin-top:8px;">Starts by itself when</div>
         <div class="su-chips">${i.triggers.map((t, k) => `<span class="std-chip">${esc(inTrig(t))} <a href="#" aria-label="remove" onclick="inSave('${i.id}', {triggers: inGet('${i.id}').triggers.filter((_, n) => n !== ${k})});return false;">✕</a></span>`).join("") || `<span class="muted">never: you choose it, or say yes to a guess</span>`}</div>
         <details style="margin-top:6px;"><summary class="muted" style="cursor:pointer;">+ Add a trigger for this room</summary>
@@ -1620,10 +1683,11 @@
       </div></div>`).join("");
     }
     function suIntentions() {
-      inLoadSetup();
-      return `<div class="muted">What you do in a room, as a share of the light it would normally get: 50% of normal is dimmer on a dull day than on a dark night. These are shared by every room. If two start at once, the higher one in this list wins.</div>
+      inLoadSetup().then(fdLoad);
+      return `<div class="su-scope"><div><strong>Found in your history</strong><div class="muted">Things you seem to do in this room that differ from your usual. Name one and it becomes a state.</div></div><div id="fdHost"><div class="muted">Looking…</div></div></div>
+        <div class="muted" style="border-top:1px solid var(--border);padding-top:10px;">What you do in a room, as a share of the light it would normally get: 50% of normal is dimmer on a dull day than on a dark night. These are shared by every room. If two start at once, the higher one in this list wins.</div>
         <div id="inSetup" class="muted">Loading…</div>
-        <div style="margin-top:10px;"><button class="btn" onclick="inAdd()">+ Add an intention</button></div>`;
+        <div style="margin-top:10px;"><button class="btn" onclick="inAdd()">+ Add a state</button></div>`;
     }
 
     // ===================================================================== CHARTS (day / week / year: planned vs actual)
@@ -1764,7 +1828,7 @@
         if (day.lux[at] != null) rows.push([`${Math.round(day.lux[at])} lux`, "in the room"]);
         if (day.occupied[at] != null) rows.push([day.occupied[at] ? "Yes" : "No", "someone here"]);
         const n = day.intentions.find(n => n.from <= m && m < n.to);
-        if (n) rows.push([n.name, "intention"]);
+        if (n) rows.push([n.name, "state"]);
         day.changes.filter(c => Math.abs(c.minute - m) <= Math.max(step, 1440 * 12 / W)).slice(0, 3)
           .forEach(c => rows.push([`${c.from}% → ${c.to}%`, `${c.role} at ${chHM(c.minute)}, by ${c.who}`]));
         chTip(ev, `${chDate(day.date)} ${chHM(m)}`, rows);
@@ -1908,7 +1972,7 @@
     async function loadLogs() {
       const data = await fetch(`./api/luxie/${ROOM}/logs`).then(r => r.json());
       document.querySelector("#causalTable tbody").innerHTML = data.causal_logs.map(c => `
-        <tr><td>${new Date(c.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>${c.role.startsWith("(") ? `<td colspan="2" class="muted">${c.role === "(intention)" ? "Intention" : "Setup"}</td>` : `<td>${esc(c.role)}</td><td>${c.from_bri}% → <strong>${c.to_bri}%</strong></td>`}
+        <tr><td>${new Date(c.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>${c.role.startsWith("(") ? `<td colspan="2" class="muted">${c.role === "(intention)" ? "State" : "Setup"}</td>` : `<td>${esc(c.role)}</td><td>${c.from_bri}% → <strong>${c.to_bri}%</strong></td>`}
           <td>${esc(c.actor === "flint" ? "Lantern" : c.actor)}</td><td>${esc(c.reason)}</td></tr>`).join("") ||
         "<tr><td colspan='5' class='muted'>No changes logged yet.</td></tr>";
     }
@@ -2231,7 +2295,7 @@
 
     // ---------------------------------------------------------------- SETUP: rooms, zones, entities (associations only)
     const SU = { tab: "general" };
-    const SU_TABS = [["general", "Room"], ["sensors", "Sensors"], ["lights", "Lights"], ["intentions", "Intentions"]];
+    const SU_TABS = [["general", "Room"], ["sensors", "Sensors"], ["lights", "Lights"], ["intentions", "States"]];
     const q = (v) => JSON.stringify(v).replace(/"/g, "&quot;");
 
     async function loadSetup() {
@@ -2364,7 +2428,7 @@
         ${Object.entries(zones).map(([z, zr]) => { const zp = zr.presence || []; return `<div class="su-scope"><div><strong>${esc(z)}</strong><div class="muted">A part of the room</div></div><div>
           ${suSensorRows(zp, e => `suZonePres('${esc(z)}', ${q(zp.filter(x => x !== e))})`)}${adder(`suZonePresAdd('${esc(z)}', this.value)`, `Add a sensor to ${esc(z)}`)}
           <label class="inline" style="margin-top:8px;">Its lights come on <select onchange="suDo(sReq('./api/house/rooms/${ROOM}/zones/${esc(z)}', {mode: this.value}, 'PATCH'))">${[["join", "with the room"], ["own", "only when someone's right there"]].map(([m, l]) => `<option value="${m}" ${m === (zr.mode || "join") ? "selected" : ""}>${l}</option>`).join("")}</select></label></div></div>`; }).join("")}
-        <div class="su-scope"><div><strong>TV and media</strong><div class="muted">Used by intentions such as Film.</div></div><div>
+        <div class="su-scope"><div><strong>TV and media</strong><div class="muted">Used by states such as Film.</div></div><div>
           ${suSensorRows(media, e => `suMedia(${q(media.filter(x => x !== e))})`)}<select aria-label="Add a media player" onchange="suMediaAdd(this.value);this.value=''">${entityOptions("media", media).replace("add…", "+ Add a TV or player")}</select></div></div>`;
     }
 
