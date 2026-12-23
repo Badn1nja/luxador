@@ -48,6 +48,7 @@ from .intentions import IntentionEngine, IntentionError
 from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs
 from .forecast import Forecast
 from .found import Found
+from .groups import bulbs_of, doubles
 from .rhythm import Shape
 from .room_states import RoomStates, StateEdit, StateRef
 from .readings import Readings, combine_media, number
@@ -148,7 +149,10 @@ class EngineRuntime:
             logger.info("Migrated into the database: %s", item)
         self._fold_zone_overrides()
         self.intentions = IntentionEngine(self.echo)
-        self.schemas, self.rooms, self.structure_errors = self.structure.bundle()
+        m = self.echo.load_model("_house", "left_alone")
+        self.left_alone: set[str] = set(json.loads(m[1]) if m else [])  # groups of lights that are here already
+        self.schemas, self.rooms, self.structure_errors = self.structure.bundle(self.left_alone)
+        self._jobs: set[asyncio.Task] = set()
         self.punches: dict[str, dict[str, PunchState]] = {}
         self.sim_overrides: dict[str, RoomInputs] = {}
         self.last_commands: dict[str, list[dict[str, Any]]] = {}
@@ -209,8 +213,8 @@ class EngineRuntime:
                     self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, why,
                                                 entity_id=entity_id, ts=now)
                     continue
-                if abs(delta) >= 3:
-                    self.apply_punch(rname, role, delta, actor=actor, now=now)
+                if abs(delta) >= 3 and self.current_inputs(rname).occupied:  # in an empty room it just stays as they left it
+                    self.by_hand(rname, role, new_bri, actor=actor, now=now)
 
     def _record_correction(self, room: str, role: str, entity_id: str, kind: str, actor: str, old: int, new: int) -> None:
         """Keep a person's change with the situation it was made in. Recording only: nothing here moves a light."""
@@ -261,9 +265,70 @@ class EngineRuntime:
         self.echo.log_causal_event(room, "(states)", 0, 0, "you", f"State: {name}")
         self.step_intention(room)
 
+    def normal_moved(self) -> None:
+        """The curve was changed, and saved states are shares of it: work those out again, beside everything else."""
+        async def job() -> None:
+            await asyncio.sleep(0.5)  # a slider sends several
+            for room in [r for r in self.rooms if any(i.learned.get(r) for i in self.intentions.all())]:
+                await asyncio.to_thread(self.found.room, room)
+                self.states.refresh(room)
+        self._start(job(), "normal")
+
+    def _start(self, coro: Any, name: str) -> None:
+        for t in [t for t in self._jobs if t.get_name() == name]:
+            t.cancel()  # the newer one covers it
+        t = asyncio.create_task(coro, name=name)
+        self._jobs.add(t)
+        t.add_done_callback(self._jobs.discard)
+
+    def lights(self) -> dict[str, tuple[str, str]]:
+        """Every light that was added, the ones left alone too: entity -> (room, what it's called there)."""
+        return {e: (r, g) for r, raw in self.structure.rooms_raw().items() for g, ents in raw["bulbs"].items() for e in ents}
+
+    def check_groups(self) -> None:
+        """Never set a bulb twice (groups.py). What Home Assistant doesn't mention stays as it was."""
+        states, all_ = self.bridge.states, self.lights()
+        leave = doubles((e for e in all_ if e in states), states) | {e for e in self.left_alone if e in all_ and e not in states}
+        if leave == self.left_alone:
+            return
+        changed = leave ^ self.left_alone
+        self.left_alone = leave
+        self.echo.save_model("_house", "left_alone", json.dumps(sorted(leave)))
+        self.reload()
+        for e in sorted(changed & all_.keys()):
+            room, name = all_[e]
+            self._log_structure(room, f"{name.replace('_', ' ').capitalize()} is " + (
+                "a group of lights that are here already, so it's left alone" if e in leave else "set by Lantern again"))
+        self._start(self.look_back({all_[e][0] for e in changed & all_.keys()}), "groups")
+
+    def groups_here(self) -> dict[str, dict[str, Any]]:
+        """For Setup, per room: the groups left alone, what they double, and the bulbs nothing else reaches."""
+        states, all_ = self.bridge.states, self.lights()
+        by = {b: e for e in all_ if e not in self.left_alone for b in bulbs_of(e, states)}
+        out: dict[str, dict[str, Any]] = {}
+        for e in sorted(self.left_alone & all_.keys()):
+            room, name = all_[e]
+            here, bulbs = out.setdefault(room, {"groups": {}, "missing": []}), sorted(bulbs_of(e, states))
+            here["groups"][name] = sorted({all_[by[b]][1] for b in bulbs if b in by})
+            here["missing"] += [b for b in bulbs if b not in by and b not in here["missing"]]
+        return out
+
+    def check_new_light(self, entity: str) -> None:
+        states, all_ = self.bridge.states, self.lights()
+        new = bulbs_of(entity, states)
+        for e, (room, name) in all_.items():
+            if e != entity and e not in self.left_alone and new & bulbs_of(e, states):
+                name = name.replace("_", " ")
+                raise StructureError(f"That's a group, and {name} is one of its lights that's already here" if len(new) > 1 else
+                                     f"It's part of {name}, which is already here. Remove {name} first to set its bulbs one by one")
+
     def reload(self) -> None:
-        self.schemas, self.rooms, self.structure_errors = self.structure.bundle()
+        before = self.datalab.tracked()
+        self.schemas, self.rooms, self.structure_errors = self.structure.bundle(self.left_alone)
         self.datalab.rooms = self.rooms
+        for e in self.datalab.tracked() - before:  # how it is now, or it'd be unknown until it changes
+            if e in self.bridge.states:
+                self.datalab.capture(e, self.bridge.states[e])
         for rname, rcfg in self.rooms.items():  # a newly added room starts as "nothing known"
             self.sim_overrides.setdefault(rname, RoomInputs(occupied=False, ambient_lux=0.0, zones={z: False for z in rcfg.presence.zones}))
 
@@ -566,46 +631,28 @@ class EngineRuntime:
             "schemas": self.schemas,
         }
 
-    def apply_punch(
-        self,
-        room_name: str,
-        role: str,
-        delta_pct: float,
-        actor: str = "ui_test",
-        now: datetime | None = None,
-    ) -> dict[str, Any]:
+    def by_hand(self, room_name: str, role: str, to_pct: float, actor: str = "ui_test", now: datetime | None = None) -> dict[str, Any]:
+        """Someone set a light. It goes to exactly that and slowly drifts back; off stays off until the room empties."""
         now = now or datetime.now()
-        rcfg = self.rooms[room_name]
-        ev_before = self.evaluate_room(room_name, now=now)["evaluation"]
-        role_before = ev_before["roles"].get(role)
-        from_bri = role_before["brightness_pct"] if role_before else 0
-
-        existing = self.punches.setdefault(room_name, {}).get(role)
-        # Accumulate on top of active punch if any
-        total_delta = delta_pct + (existing.delta_pct if existing else 0.0)
-        self.punches[room_name][role] = PunchState(
-            role=role,
-            delta_pct=total_delta,
-            pushed_at=now,
-            half_life_minutes=rcfg.punch_half_life_minutes,
-            actor=actor,
-        )
-
-        ev_after = self.evaluate_room(room_name, now=now)["evaluation"]
-        role_after = ev_after["roles"].get(role)
-        to_bri = role_after["brightness_pct"] if role_after else from_bri
-
+        level = lambda: next((r["brightness_pct"] for n, r in self.evaluate_room(room_name, now=now)["evaluation"]["roles"].items() if n == role), 0)  # noqa: E731
+        punches = self.punches.setdefault(room_name, {})
+        before = level()
+        punches.pop(role, None)
+        plain, to = level(), max(0.0, min(100.0, to_pct))  # `plain`: what it would be if nobody had touched it
+        if to <= 0 and plain > 0:
+            punches[role] = PunchState(role=role, delta_pct=0.0, pushed_at=now, actor=actor, off=True)
+        elif abs(to - plain) >= 3:
+            punches[role] = PunchState(role=role, delta_pct=to - plain, pushed_at=now, actor=actor,
+                                       half_life_minutes=self.rooms[room_name].punch_half_life_minutes)
+        after = self.evaluate_room(room_name, now=now)["evaluation"]["roles"].get(role)
+        if after:
+            self.last_applied_bri[(room_name, role)] = after["brightness_pct"]  # said once here, not again as Lantern's doing
         self.echo.log_causal_event(
-            room=room_name,
-            role=role,
-            from_bri=from_bri,
-            to_bri=to_bri,
-            actor=actor,
-            reason=f"changed by hand, {delta_pct:+.0f}%; it wears off over time",
-            breakdown=role_after["breakdown"] if role_after else {},
-            ts=now,
+            room=room_name, role=role, from_bri=before, to_bri=round(to), actor=actor, ts=now,
+            reason="switched off by hand; it stays off until the room empties" if to <= 0 else "changed by hand; it wears off over time",
+            breakdown=after["breakdown"] if after else {},
         )
-        return {"before": from_bri, "after": to_bri}
+        return {"before": before, "after": after["brightness_pct"] if after else round(to)}
 
     def _look_again(self, room: str) -> None:
         """A room's history was redone: work out everything that comes from it, before anyone needs it."""
@@ -623,17 +670,21 @@ class EngineRuntime:
             self.echo.vacuum()
         return bool(self.echo.history_span()["rows"])
 
-    async def look_back(self) -> None:
+    async def look_back(self, rooms: set[str] | None = None) -> None:
         """The hourly job: tidy up, then work every room's history out again."""
         if not await asyncio.to_thread(self._tidy):
             return
-        for room in list(self.rooms):
+        for room in [r for r in self.rooms if rooms is None or r in rooms]:
             try:
                 await self.datalab.redo(room)
             except Exception as exc:  # one room's trouble is not the others'
                 logger.exception("Could not work out the history of %s: %s", room, exc)
 
     async def tick_once(self) -> None:
+        if self.bridge.configured and not self.live:
+            return  # out of touch isn't the same as nobody in: leave everything exactly as it is
+        if self.live:
+            self.check_groups()
         now = datetime.now()
         for rname in list(self.rooms):
             self.update_presence(rname, now)
@@ -643,6 +694,9 @@ class EngineRuntime:
             data = self.evaluate_room(rname, now=now)
             ev = data["evaluation"]
             inputs = data["inputs"]
+            if not inputs["occupied"]:  # off by hand was for this visit
+                for role in [r for r, p in self.punches.get(rname, {}).items() if p.off]:
+                    del self.punches[rname][role]
 
             # Animated schemas run off time-in-mode: restart the clock when the overlay set / state changes
             key = (tuple(ev["active_overlays"]), inputs.get("learned_state"))
@@ -652,7 +706,7 @@ class EngineRuntime:
 
             if self.live:
                 self._track_activity(rname, inputs, ev, now)
-            cmds: list[dict[str, Any]] = []
+            moves: list[RoleEvaluation] = []
             for role, r_dict in ev["roles"].items():
                 prev_bri = self.last_applied_bri.get((rname, role))
                 new_bri = r_dict["brightness_pct"]
@@ -673,8 +727,9 @@ class EngineRuntime:
                 rev_obj.transition_s = self.soft_start_seconds(rname, role, prev_bri, new_bri, now)
                 if eased and prev_bri and new_bri:  # a trigger started or ended: drift there, don't jump
                     rev_obj.transition_s = max(rev_obj.transition_s, 20)
-                cmds.extend(await self.bridge.apply_role(rev_obj))
-            self.last_commands[rname] = cmds
+                moves.append(rev_obj)
+            sent = await asyncio.gather(*(self.bridge.apply_role(m) for m in moves))
+            self.last_commands[rname] = [c for cmds in sent for c in cmds]
 
 
 runtime: EngineRuntime | None = None
@@ -714,6 +769,9 @@ async def lifespan(_app: FastAPI):
         ws_task.cancel()
         tick_task.cancel()
         hourly_task.cancel()
+        for job in list(runtime._jobs):
+            job.cancel()
+        await runtime.bridge.close()
         runtime.echo.close()
 
 
@@ -842,13 +900,22 @@ async def punch_role(room_name: str, req: PunchRequest) -> dict[str, Any]:
     assert runtime is not None
     if room_name not in runtime.rooms:
         raise HTTPException(404, f"Unknown room: {room_name}")
-    return runtime.apply_punch(room_name, req.role, req.delta_pct, actor=req.actor)
+    if req.role not in runtime.rooms[room_name].bulbs:
+        raise HTTPException(404, f"Unknown light: {req.role}")
+    now = runtime.evaluate_room(room_name)["evaluation"]["roles"][req.role]["brightness_pct"]
+    return runtime.by_hand(room_name, req.role, now + req.delta_pct, actor=req.actor)
 
 
 @app.get("/api/luxie/{room_name}/logs")
 async def get_luxie_logs(room_name: str, limit: int = 50) -> dict[str, Any]:
     assert runtime is not None
-    return {"causal_logs": runtime.echo.get_causal_logs(room_name, limit=limit)}
+    logs = runtime.echo.get_causal_logs(room_name, limit=limit)
+    names = {f"ha_user:{a['user_id']}": a.get("friendly_name") for e, st in runtime.bridge.states.items()
+             if e.startswith("person.") and (a := st.get("attributes") or {}).get("user_id")}
+    for row in logs:
+        if str(row["actor"]).startswith("ha_user:"):
+            row["actor"] = names.get(row["actor"]) or "Someone, in Home Assistant"
+    return {"causal_logs": logs}
 
 
 class GuessAnswer(BaseModel):
@@ -1136,6 +1203,7 @@ async def house_model_patch(req: HousePatchRequest) -> dict[str, Any]:
         raise HTTPException(400, {"errors": errors})
     runtime.echo.save_model("_house", "house_overrides", json.dumps(overrides))
     runtime.echo.save_model("_house", "house_locks", json.dumps(sorted(locks)))
+    runtime.normal_moved()
     return await house_model_get()
 
 
@@ -1157,6 +1225,7 @@ async def house_model_import(req: HouseImportRequest) -> dict[str, Any]:
         raise HTTPException(400, {"errors": errors})
     runtime.echo.save_model("_house", "house_overrides", json.dumps(req.overrides))
     runtime.echo.save_model("_house", "house_locks", json.dumps(sorted(set(req.locks))))
+    runtime.normal_moved()
     return await house_model_get()
 
 
@@ -1467,7 +1536,7 @@ def _structure_change(fn, *args, **kwargs) -> dict[str, Any]:
 async def house_structure() -> dict[str, Any]:
     """Every room as stored: light groups, zones, sensors. The database is the source of truth."""
     assert runtime is not None
-    return {"rooms": runtime.structure.rooms_raw(), "errors": runtime.structure_errors,
+    return {"rooms": runtime.structure.rooms_raw(), "errors": runtime.structure_errors, "left_alone": runtime.groups_here(),
             "migrated": runtime.echo.get_structure("meta").get("migrated", {}).get("items", [])}
 
 
@@ -1476,11 +1545,13 @@ async def house_entities() -> dict[str, Any]:
     """Lights, presence sensors, lux sensors and media players Home Assistant has (for pickers)."""
     assert runtime is not None
     out: dict[str, list[dict[str, Any]]] = {"lights": [], "presence": [], "lux": [], "media": []}
-    used = {e: r for r, c in runtime.rooms.items() for ents in c.bulbs.values() for e in ents}
+    used = {e: r for e, (r, _) in runtime.lights().items()}
     for eid, st in sorted(runtime.bridge.states.items()):
         kind = classify(eid, st)
         if kind:
             name = (st.get("attributes") or {}).get("friendly_name") or eid
+            if kind == "lights" and (n := len(bulbs_of(eid, runtime.bridge.states))) > 1:
+                name += f" (group of {n})"
             row = {"entity_id": eid, "name": name, "room": used.get(eid)}
             if kind == "lux":  # e.g. an ESPHome "24h max": describes another sensor, so never the room's main one
                 row["summary"] = lux_summary(eid)
@@ -1536,12 +1607,26 @@ async def house_zone_remove(room_name: str, zone: str) -> dict[str, Any]:
 
 @app.post("/api/house/rooms/{room_name}/lights")
 async def house_light_add(room_name: str, req: LightAdd) -> dict[str, Any]:
+    try:
+        runtime.check_new_light(req.entity)
+    except StructureError as exc:
+        raise HTTPException(400, str(exc))
     return _structure_change(runtime.structure.add_light, room_name, req.entity, req.name, req.zone, runtime.bridge.states)
 
 
 @app.delete("/api/house/rooms/{room_name}/lights/{group}")
 async def house_light_remove(room_name: str, group: str) -> dict[str, Any]:
     return _structure_change(runtime.structure.remove_light, room_name, group)
+
+
+@app.post("/api/house/rooms/{room_name}/lights/ungroup")
+async def house_light_ungroup(room_name: str) -> dict[str, Any]:
+    """Take out the groups that only repeat lights this room has, keeping every bulb."""
+    here = runtime.groups_here().get(room_name)
+    if not here:
+        raise HTTPException(409, "There are no doubled lights here any more")
+    mine = {e for e in runtime.left_alone if runtime.lights().get(e, ("",))[0] == room_name}
+    return _structure_change(runtime.structure.ungroup, room_name, mine, here["missing"], runtime.bridge.states)
 
 
 @app.post("/api/house/rooms/{room_name}/lights/move")

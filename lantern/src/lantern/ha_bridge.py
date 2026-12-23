@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import time
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -17,6 +16,9 @@ import websockets
 from .models import RoleEvaluation
 
 logger = logging.getLogger("lantern.ha_bridge")
+
+RECONNECT_SECONDS = 10
+RETRY_SECONDS = 15  # before a light command that failed is tried again
 
 
 class HABridge:
@@ -41,13 +43,16 @@ class HABridge:
 
         self.dry_run = dry_run
         self.connected = False
+        self._http: httpx.AsyncClient | None = None
         self.states: dict[str, dict[str, Any]] = {}
-        self._own_context_ids: set[str] = set()
+        self._missed: list[dict[str, Any]] = []  # what happened to the lights while out of touch
         self._on_external_light_change = on_external_light_change
         self._stop = False
+        self._not_before: dict[str, float] = {}  # entity -> when to try again after a command that failed
         # Last payload we sent per entity: only resend when the target actually changes.
         # Flint never re-asserts an unchanged target, so it can't get into a write war with another controller.
-        self._last_sent: dict[str, tuple[str, str]] = {}
+        self._last_sent: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._fading_until: dict[str, float] = {}  # entity -> when the fade we asked for is done
         # Recognising our own changes. HA's REST API won't take a caller-chosen context id, so we use
         # (1) the HA user id our token belongs to, and (2) a short window after each command where a
         # brightness matching what we just sent is ours.
@@ -70,6 +75,17 @@ class HABridge:
             "Authorization": f"Bearer {self.ha_token}",
             "Content-Type": "application/json",
         }
+
+    def _client(self) -> httpx.AsyncClient:
+        """One connection for everything. Setting one up is slow, and the lights would wait for it, one by one."""
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.AsyncClient(timeout=10.0)
+        return self._http
+
+    async def close(self) -> None:
+        self._stop = True
+        if self._http:
+            await self._http.aclose()
 
     def ws_url(self) -> str:
         if "supervisor/core" in self.ha_url:
@@ -99,13 +115,12 @@ class HABridge:
     async def fetch_time_zone(self) -> str | None:
         if not self.configured:
             return None
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(f"{self.ha_url}/api/config", headers=self._headers())
-            resp.raise_for_status()
-            cfg = resp.json()
-            self.time_zone = cfg.get("time_zone")
-            self.latitude = cfg.get("latitude")
-            self.longitude = cfg.get("longitude")
+        resp = await self._client().get(f"{self.ha_url}/api/config", headers=self._headers())
+        resp.raise_for_status()
+        cfg = resp.json()
+        self.time_zone = cfg.get("time_zone")
+        self.latitude = cfg.get("latitude")
+        self.longitude = cfg.get("longitude")
         return self.time_zone
 
     async def fetch_history(
@@ -115,20 +130,20 @@ class HABridge:
         out: list[dict[str, Any]] = []
         if not self.configured or not entity_ids:
             return out
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            t = start
-            while t < end:
-                t2 = min(end, t + timedelta(hours=chunk_hours))
-                resp = await client.get(
-                    f"{self.ha_url}/api/history/period/{t.isoformat()}",
-                    headers=self._headers(),
-                    params={"filter_entity_id": ",".join(entity_ids), "end_time": t2.isoformat(),
-                            "significant_changes_only": "0"},
-                )
-                resp.raise_for_status()
-                for series in resp.json() or []:
-                    out.extend(series)
-                t = t2
+        t = start
+        while t < end:
+            t2 = min(end, t + timedelta(hours=chunk_hours))
+            resp = await self._client().get(
+                f"{self.ha_url}/api/history/period/{t.isoformat()}",
+                headers=self._headers(),
+                params={"filter_entity_id": ",".join(entity_ids), "end_time": t2.isoformat(),
+                        "significant_changes_only": "0"},
+                timeout=60.0,
+            )
+            resp.raise_for_status()
+            for series in resp.json() or []:
+                out.extend(series)
+            t = t2
         return out
 
     async def fetch_statistics(self, statistic_ids: list[str], start: datetime, end: datetime) -> dict[str, list]:
@@ -152,10 +167,6 @@ class HABridge:
         return areas, devices, entities
 
     def is_own_change(self, entity_id: str, ctx: dict[str, Any], new_bri: int) -> bool:
-        ctx_id = ctx.get("id", "")
-        parent_id = ctx.get("parent_id", "")
-        if ctx_id in self._own_context_ids or parent_id in self._own_context_ids:
-            return True
         if self.own_user_id and ctx.get("user_id"):
             return ctx["user_id"] == self.own_user_id  # a known person is never us, even at a matching level
         if is_adaptive_lighting(ctx):
@@ -168,19 +179,12 @@ class HABridge:
             return True
         return False
 
-    def register_own_context(self, context_id: str) -> None:
-        self._own_context_ids.add(context_id)
-        if len(self._own_context_ids) > 500:
-            # Keep memory bounded
-            self._own_context_ids = set(list(self._own_context_ids)[-250:])
-
     async def fetch_initial_states(self) -> None:
         if not self.configured:
             return
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(f"{self.ha_url}/api/states", headers=self._headers())
-            resp.raise_for_status()
-            fresh = {st["entity_id"]: st for st in resp.json()}
+        resp = await self._client().get(f"{self.ha_url}/api/states", headers=self._headers())
+        resp.raise_for_status()
+        fresh = {st["entity_id"]: st for st in resp.json()}
         self.take_snapshot(fresh)
         logger.info("Loaded %d HA entity states", len(fresh))
 
@@ -188,9 +192,14 @@ class HABridge:
         """Everything as it is now. Recorded too: a sensor that died while we weren't listening sends no event."""
         for entity_id in self.states.keys() - fresh.keys():
             self._gone(entity_id)
+        self._missed = [{"entity_id": e, "old_state": self.states[e], "new_state": st} for e, st in fresh.items()
+                        if e.startswith("light.") and e in self.states
+                        and _extract_bri_pct(self.states[e]) != _extract_bri_pct(st)]
         self.states.update(fresh)
+        later = {c["entity_id"] for c in self._missed}
         for entity_id, st in fresh.items():
-            self._capture(entity_id, st)
+            if entity_id not in later:
+                self._capture(entity_id, st)
 
     def _gone(self, entity_id: str) -> None:
         """Removed or renamed in Home Assistant: whatever it last said is no longer true."""
@@ -219,7 +228,9 @@ class HABridge:
                     await ws.send(json.dumps({"id": 1, "type": "auth/current_user"}))
                     await ws.send(json.dumps({"id": 2, "type": "subscribe_events", "event_type": "state_changed"}))
                     self.connected = True
-                    self._last_sent.clear()  # fresh connection: allow one full re-send
+                    missed, self._missed = self._missed, []
+                    for change in missed:  # someone used a light while we weren't listening: that still counts
+                        self._handle_state_event(change)
                     while not self._stop:
                         msg = json.loads(await ws.recv())
                         if msg.get("id") == 1 and msg.get("type") == "result":
@@ -229,8 +240,8 @@ class HABridge:
                             self._handle_state_event(msg.get("event", {}).get("data", {}))
             except Exception as exc:
                 self.connected = False
-                logger.warning("HA WebSocket disconnected (%s); retrying in 10s", exc)
-                await asyncio.sleep(10)
+                logger.warning("HA WebSocket disconnected (%s); retrying in %ss", exc, RECONNECT_SECONDS)
+                await asyncio.sleep(RECONNECT_SECONDS)
 
     def _handle_state_event(self, data: dict[str, Any]) -> None:
         entity_id = data.get("entity_id")
@@ -255,6 +266,7 @@ class HABridge:
         dropout = any((s or {}).get("state") in ("unavailable", "unknown") for s in (old_state, new_state))
         if dropout:
             self._set_by.pop(entity_id, None)
+            self._last_sent.pop(entity_id, None)  # it comes back however it likes: tell it again
         elif abs(new_bri - old_bri) > 2 or (new_bri == 0) != (old_bri == 0):
             # Smaller moves are the bulb rounding its own report: the level still belongs to whoever set it
             self._set_by[entity_id] = "lantern" if own else kind
@@ -276,6 +288,7 @@ class HABridge:
     async def apply_role(self, eval_role: RoleEvaluation, transition_seconds: int = 3) -> list[dict[str, Any]]:
         """Dispatch capability-safe light service calls (or dry-run log payloads)."""
         commands: list[dict[str, Any]] = []
+        calls = []
         if eval_role.hands_off:
             return commands  # Standard §5: disabled / ignored lights are never sent anything
         if eval_role.transition_s is not None:
@@ -312,23 +325,50 @@ class HABridge:
                         elif "color_temp" in supported:
                             payload["color_temp_kelvin"] = 2200
 
-            fingerprint = (service, json.dumps(payload, sort_keys=True))
-            changed = self._last_sent.get(entity_id) != fingerprint
+            if service == "turn_off" and st.get("state") == "off":
+                self._last_sent.setdefault(entity_id, (service, payload))  # off already: nothing to say
+            changed = self._worth_sending(entity_id, service, payload)
             commands.append({
                 "domain": "light", "service": service, "data": payload,
                 "dry_run": self.dry_run, "sent": changed,
             })
             if not changed:
                 continue
-            self._last_sent[entity_id] = fingerprint
+            self._last_sent[entity_id] = (service, payload)
             if not self.dry_run and self.configured:
+                self._fading_until[entity_id] = time.monotonic() + float(payload.get("transition", 0))
                 sent_bri = int(payload.get("brightness_pct", 100)) if service == "turn_on" else 0
                 self._recent_cmd[entity_id] = (time.monotonic(), sent_bri)
                 self._fades[entity_id] = (time.monotonic() + float(payload.get("transition", 0)) + 15.0,
                                           _extract_bri_pct(st), sent_bri)
-                await self._call_service("light", service, payload)
+                calls.append(self._command(entity_id, service, payload))
 
+        await asyncio.gather(*calls)  # together, or a room comes on one lamp at a time
         return commands
+
+    def _worth_sending(self, entity_id: str, service: str, payload: dict[str, Any]) -> bool:
+        """Only what someone could see. And a fade that's under way is left to finish, unless it's now going somewhere else:
+        a new command would cut it short."""
+        now = time.monotonic()
+        if now < self._not_before.get(entity_id, 0.0):
+            return False
+        was_service, was = self._last_sent.get(entity_id) or (None, {})
+        if service != was_service:
+            return True
+        if service == "turn_off":
+            return False
+        fading = now < self._fading_until.get(entity_id, 0.0)
+        if abs(payload.get("brightness_pct", 100) - was.get("brightness_pct", 100)) > (5 if fading else 0):
+            return True
+        return not fading and _colour_moved(was, payload)
+
+    async def _command(self, entity_id: str, service: str, payload: dict[str, Any]) -> None:
+        if await self._call_service("light", service, payload):
+            self._not_before.pop(entity_id, None)
+        else:  # it never got there, so it isn't done: try again shortly
+            self._last_sent.pop(entity_id, None)
+            self._recent_cmd.pop(entity_id, None)
+            self._not_before[entity_id] = time.monotonic() + RETRY_SECONDS
 
     async def write_logbook(self, name: str, message: str, entity_id: str | None = None) -> None:
         if self.dry_run or not self.configured:
@@ -338,19 +378,25 @@ class HABridge:
             payload["entity_id"] = entity_id
         await self._call_service("logbook", "log", payload)
 
-    async def _call_service(self, domain: str, service: str, payload: dict[str, Any]) -> None:
-        ctx_id = uuid.uuid4().hex
-        self.register_own_context(ctx_id)
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            try:
-                resp = await client.post(
-                    f"{self.ha_url}/api/services/{domain}/{service}",
-                    headers=self._headers(),
-                    json=payload,
-                )
-                resp.raise_for_status()
-            except Exception as exc:
-                logger.error("Service call %s.%s failed: %s", domain, service, exc)
+    async def _call_service(self, domain: str, service: str, payload: dict[str, Any]) -> bool:
+        try:
+            resp = await self._client().post(
+                f"{self.ha_url}/api/services/{domain}/{service}", headers=self._headers(), json=payload, timeout=8.0)
+            resp.raise_for_status()
+            return True
+        except Exception as exc:
+            logger.error("Service call %s.%s for %s failed: %s", domain, service, payload.get("entity_id"), exc or type(exc).__name__)
+            return False
+
+
+def _colour_moved(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    x, y = a.get("color_temp_kelvin"), b.get("color_temp_kelvin")
+    if x and y:
+        return abs(x - y) >= 50
+    p, q = a.get("rgb_color"), b.get("rgb_color")
+    if p and q:
+        return max(abs(m - n) for m, n in zip(p, q)) >= 6
+    return bool(x or p) != bool(y or q) or bool(x) != bool(y)
 
 
 def is_adaptive_lighting(ctx: dict[str, Any]) -> bool:

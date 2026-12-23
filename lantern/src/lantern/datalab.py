@@ -63,7 +63,7 @@ class RoomEntities:
     zones: dict[str, list[str]]
     lux_in: str | None
     lux_out: str | None
-    media: str | None
+    media: list[str]
     sun: str | None
 
     def all(self) -> list[str]:
@@ -72,7 +72,7 @@ class RoomEntities:
             ids.update(ents)
         for ents in self.zones.values():
             ids.update(ents)
-        ids.update(e for e in (self.lux_in, self.lux_out, self.media, self.sun) if e)
+        ids.update(e for e in (self.lux_in, self.lux_out, *self.media, self.sun) if e)
         return sorted(ids)
 
 
@@ -83,7 +83,7 @@ def room_entities(cfg: RoomConfig, outdoor_lux: str | None = None, sun: str | No
         zones={z: list(zc.presence) for z, zc in cfg.presence.zones.items()},
         lux_in=cfg.lux_sensor,
         lux_out=outdoor_lux or None,
-        media=cfg.media_sensor,
+        media=list(cfg.media_sensors),
         sun=sun or None,
     )
 
@@ -239,8 +239,8 @@ def build_slots(
         all_pres = [v for v in pres + list(zones.values()) if v is not None]
         occupied = (1 if any(all_pres) else 0) if all_pres else None
 
-        media_state = at(ents.media)[0]
-        media = None if media_state in (None, "unavailable", "unknown") else (1 if media_state in ("playing", "buffering") else 0)
+        playing = [st in ("playing", "buffering") for e in ents.media if (st := at(e)[0]) not in (None, "unavailable", "unknown")]
+        media = int(any(playing)) if playing else None  # any of them counts; not knowing isn't the same as off
         sun_state, sun_attrs = at(ents.sun)
         sun_elev = sun_attrs.get("elevation") if sun_state is not None else None
         if sun_fn is not None:

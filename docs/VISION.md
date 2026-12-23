@@ -109,7 +109,8 @@ A state joins what used to be two things: patterns Lantern learned and intention
    rename one, change it, or let it set the lights.
 2. **Predict** *(built, v0.20.2)*: States and Home show what to expect from the rest of today, next to what happened, with
    how often such a forecast was right (`forecast.py`, see phase1-data 1.4). It's only shown; it never sets a light.
-3. **Act**: it offers to let a state set the lights only once it's reliably right about it.
+3. **Act** *(built, v0.20.3)*: Home offers to let a state set the lights once it has proved itself: right at least four
+   times out of five, on at least six days, each judged by the other days (`found.py`, `kept_to`).
 
 ## Charts (built)
 

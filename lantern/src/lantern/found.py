@@ -30,6 +30,7 @@ SAMPLES = 36            # moments per pattern at which the plan is worked out
 AGREE = 0.6             # share of days that must agree on a level
 CLOSE = 0.3             # |ln|: within roughly a third is agreeing
 DIFFERENT = 0.2         # |ln|: less than about 20 % from your usual is just your usual
+PROOF_DAYS = 14         # how far back "it was right" goes, in days it happened
 SAME_TIME = 240         # minutes: patterns further apart are different parts of the day
 ASLEEP = ("sleep", "nightlight")
 PARTS = ((300, "Night"), (540, "Early morning"), (720, "Morning"), (840, "Midday"), (1020, "Afternoon"),
@@ -53,6 +54,29 @@ def _level(days: dict[str, list[float]]) -> float | None:
         return None
     mid = median(vals)
     return mid if sum(abs(math.log(v / mid)) <= CLOSE for v in vals) >= AGREE * len(vals) else None
+
+
+def kept_to(lights: list[dict[str, Any]], used: dict[str, dict[str, list[bool]]], ratios: dict[str, dict[str, list[float]]],
+            days: list[str]) -> list[bool]:
+    """Day by day, latest last: did the lights end up the way the *other* days would have set them? A day is right when at
+    most one light in five was different. A day never vouches for itself, nor does one on which Lantern set the lights."""
+    out = []
+    for day in days:
+        ok = []
+        for x in lights:
+            r, mine = x["light"], used[x["light"]].get(day)
+            use = _on_or_off({d: v for d, v in used[r].items() if d != day})
+            if not mine or use == "varies":
+                continue
+            share = sum(mine) / len(mine)
+            right = share <= 0.2 if use == "off" else share >= 0.6
+            if right and use == "on" and x["level"] is not None and ratios[r].get(day):
+                level = _level({d: v for d, v in ratios[r].items() if d != day})
+                right = level is None or abs(math.log(median(ratios[r][day]) / level)) <= CLOSE
+            ok.append(right)
+        if ok:
+            out.append(sum(ok) >= 0.8 * len(ok))
+    return out
 
 
 def _typical_minute(members: list[dict[str, Any]]) -> int:
@@ -79,6 +103,8 @@ def candidate(pattern: dict[str, Any], members: list[dict[str, Any]], zones: lis
         return "bright"  # there's no "share of normal" to learn
 
     lights, unsure = [], False
+    all_used: dict[str, dict[str, list[bool]]] = {}
+    all_ratios: dict[str, dict[str, list[float]]] = defaultdict(dict)
     for r in roles:
         wanted = [p.get(r, 0.0) for _, p in planned]
         if sum(w > 0 for w in wanted) < 0.5 * len(wanted):
@@ -103,10 +129,14 @@ def candidate(pattern: dict[str, Any], members: list[dict[str, Any]], zones: lis
                 elif who != "lantern":
                     hidden = True
             level = _level(ratios)
+            all_ratios[r] = ratios
             unsure |= hidden and level is None
             if level is not None:
                 level = round(max(0.05, min(1.5, level)), 2)
+        all_used[r] = used
         lights.append({"light": r, "use": use, "level": level})
+    dates = sorted({s["slot"][:10] for s in members})
+    kept = kept_to(lights, all_used, all_ratios, dates[-PROOF_DAYS:])
     m = _typical_minute(members)
     n = len(members)
     tv = sum(1 for s in members if s.get("media") == 1) >= 0.6 * n
@@ -117,7 +147,7 @@ def candidate(pattern: dict[str, Any], members: list[dict[str, Any]], zones: lis
         "minute": m, "zones": spots, "time": _hour_ranges(Counter(s["minute_of_day"] // 60 for s in members), n),
         "key": pattern["centroid"], "keys": pattern["keys"], "when": describe(members, zones), "days": n_days,
         "minutes_a_day": round(len(members) * 5 / n_days), "lights": lights, "brightness_unsure": unsure,
-        "dates": sorted({s["slot"][:10] for s in members}), "at": f"{m // 60:02d}:{m % 60:02d}", "tv": tv,
+        "dates": dates, "right": sum(kept), "tried": len(kept), "at": f"{m // 60:02d}:{m % 60:02d}", "tv": tv,
     }
 
 

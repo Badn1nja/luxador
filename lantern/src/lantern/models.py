@@ -118,12 +118,13 @@ class RoomConfig(BaseModel):
 
 
 class PunchState(BaseModel):
-    """Active user override ('punching-bag' decaying delta) on a role."""
+    """What someone did to a light by hand: a difference that wears off, or off until the room empties."""
 
     role: str
     delta_pct: float
     pushed_at: datetime
     half_life_minutes: float = 45.0
+    off: bool = False
     actor: str = "user"
 
 

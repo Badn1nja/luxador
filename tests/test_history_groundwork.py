@@ -53,7 +53,7 @@ def test_dimming_a_light_that_stays_on_is_kept(tmp_path):
     store = EchoStore(tmp_path / "t.db")
     assert store.store_history(rows) == 3
     assert store.store_history(rows) == 0  # importing the same history again is harmless
-    ents = d.RoomEntities(lights={"lamp": ["light.a"]}, presence=[], zones={}, lux_in=None, lux_out=None, media=None, sun=None)
+    ents = d.RoomEntities(lights={"lamp": ["light.a"]}, presence=[], zones={}, lux_in=None, lux_out=None, media=[], sun=None)
     slots = d.build_slots(ents, store.load_history(["light.a"]), T0, T0 + timedelta(minutes=70), timezone.utc)
     by = {s["slot"][11:]: s["lights"]["lamp"] for s in slots}
     assert (by["18:10"], by["18:45"], by["19:05"]) == (100.0, 50.2, 10.2)
@@ -75,7 +75,7 @@ def test_who_set_a_level_is_recognised_and_reaches_the_grid(tmp_path):
     for old, new in ((a, b), (b, c), (c, e)):  # the last is the bulb rounding its own report
         br._handle_state_event(_event(old, new))
     assert seen[:2] == ["adaptive_lighting", "user"]
-    ents = d.RoomEntities(lights={"lamp": ["light.a"]}, presence=[], zones={}, lux_in=None, lux_out=None, media=None, sun=None)
+    ents = d.RoomEntities(lights={"lamp": ["light.a"]}, presence=[], zones={}, lux_in=None, lux_out=None, media=[], sun=None)
     slots = d.build_slots(ents, store.load_history(["light.a"]), T0, T0 + timedelta(minutes=30), timezone.utc)
     assert [s["set_by"].get("lamp") for s in slots] == [None, None] + ["adaptive_lighting"] * 2 + ["user"] * 2
 

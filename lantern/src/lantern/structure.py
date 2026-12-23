@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from .groups import doubles
 from .models import RoomConfig
 from .parser import load_schemas_yaml, room_from_dict
 
@@ -79,10 +80,16 @@ class Structure:
     def schemas(self) -> dict[str, Any]:
         return self.echo.get_structure(SCHEMAS_KIND).get("all", {})
 
-    def bundle(self) -> tuple[dict[str, Any], dict[str, RoomConfig], list[str]]:
-        """(schemas, rooms, errors). A room that fails to parse is skipped and reported, never fatal."""
+    def bundle(self, leave: set[str] = frozenset()) -> tuple[dict[str, Any], dict[str, RoomConfig], list[str]]:
+        """(schemas, rooms, errors) as the engine sees them, without the lights in `leave` (see groups.py).
+        A room that fails to parse is skipped and reported, never fatal."""
         rooms, errors = {}, []
         for key, raw in self.rooms_raw().items():
+            if any(e in leave for ents in raw["bulbs"].values() for e in ents):
+                raw = copy.deepcopy(raw)
+                raw["bulbs"] = {g: left for g, ents in raw["bulbs"].items() if (left := [e for e in ents if e not in leave])}
+                for z in ((raw.get("presence") or {}).get("zones") or {}).values():
+                    z["lights"] = [g for g in z.get("lights") or [] if g in raw["bulbs"]]
             try:
                 rooms[key] = room_from_dict(raw)
             except Exception as exc:
@@ -262,6 +269,20 @@ class Structure:
             zones[zone].setdefault("lights", []).append(group)
         return self.save_room(raw, f"Added the light {_say(group)}")
 
+    def ungroup(self, room: str, leave: set[str], bulbs: list[str], states: dict[str, dict[str, Any]]) -> RoomConfig:
+        """Take the groups in `leave` out of a room, and add the bulbs that only they reached as lights of their own."""
+        raw = self.room_raw(room)
+        kept = {g: left for g, ents in raw["bulbs"].items() if (left := [e for e in ents if e not in leave])}
+        for z in ((raw.get("presence") or {}).get("zones") or {}).values():
+            z["lights"] = [g for g in z.get("lights") or [] if g in kept]
+        for e in bulbs:
+            name, n = (base := light_name(e, states, raw.get("friendly_name") or room)), 2
+            while name in kept:
+                name, n = f"{base}_{n}", n + 1
+            kept[name] = [e]
+        raw["bulbs"] = kept
+        return self.save_room(raw, "Took out groups of lights that were here already")
+
     def remove_light(self, room: str, group: str) -> RoomConfig:
         raw = self.room_raw(room)
         bulbs = raw.get("bulbs") or {}
@@ -320,7 +341,10 @@ def propose_room(area_name: str, entities: dict[str, list[str]], states: dict[st
     while rid in existing_ids:
         rid += "_2"
     lights: dict[str, list[str]] = {}
+    again = doubles(entities.get("lights", []), states)
     for e in entities.get("lights", []):
+        if e in again:
+            continue  # a group of lights that are on the list themselves
         n = light_name(e, states, area_name)
         while n in lights:
             n += "_2"
@@ -337,7 +361,7 @@ def propose_room(area_name: str, entities: dict[str, list[str]], states: dict[st
         "presence": pres,
         "zones": {},
         "lux_sensor": (entities.get("lux") or [None])[0],
-        "media_sensors": list((entities.get("media") or [])[:1]),
+        "media_sensors": list(entities.get("media") or []),
         "names": {e: name(e) for kind in entities.values() for e in kind},
         "candidates": entities,
     }

@@ -58,4 +58,7 @@ made-up numbers. To connect, edit `lantern/src/config/settings.yaml` or set:
 .\.venv\Scripts\pytest.exe -v
 ```
 
+`tests/fake_house.py` is a pretend Home Assistant with one room. The tests run Lantern in it with dry run off, and you
+can too: `python tests/fake_house.py` prints the settings to start Lantern with.
+
 GitHub Actions runs the same suite on Python 3.11–3.13 for every push and pull request.

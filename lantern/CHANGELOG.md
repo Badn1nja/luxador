@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.20.3
+
+The first version tried with dry run off, in a pretend house with its own room, sensors and lights. That turned up faults
+dry run had been hiding:
+
+- **Fixed: off by hand stays off.** A light you switched off came back on within a minute. Now it stays off until the room
+  empties.
+- **Fixed: you can turn a light up at night.** Whatever you set was held down to the night level. Limits now only apply to
+  what Lantern does by itself.
+- **Fixed: losing Home Assistant leaves the lights alone.** Lantern took it for an empty room and switched them off.
+- **Fixed: groups of lights.** If a room had both a group and its bulbs, Lantern set the bulbs twice and undid what you
+  did to one of them. It now leaves such groups alone, and Setup › Lights offers to take them out.
+- **Fixed: every TV counts.** Only the first media player of a room was recorded. Import history again to fill in the rest.
+- **Fixed: the soft start.** A second command cut it short after a few seconds.
+- A room's lights come on together, instead of one by one, and get far fewer commands.
+- A bulb that lost power, or a command that failed, is put right by itself.
+- **New: states that prove themselves.** When a state would have set your lights right at least four times out of five, on
+  at least six days, Home asks whether Lantern may do it from now on. It asks once, and "No thanks" is remembered.
+- The log calls people by their name in Home Assistant, and lists a change by hand once.
+
 ## 0.20.2
 
 - **New: what to expect today.** States shows what the room did so far and what's likely for the rest of the day, and Home

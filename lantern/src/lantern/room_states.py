@@ -3,12 +3,18 @@
 
 from __future__ import annotations
 
+import math
+from datetime import date
 from typing import Any
 
 from pydantic import BaseModel
 
 from .intentions import NORMAL, Intention, IntentionError
-from .found import pick
+from .found import DIFFERENT, pick
+from .states import keys_match
+
+# When a state has proved itself enough to be offered: this many days, this share of them right, and still happening
+PROVEN_DAYS, PROVEN, LATELY = 6, 0.8, 14
 
 
 class StateRef(BaseModel):
@@ -25,6 +31,7 @@ class StateEdit(StateRef):
     lights: dict[str, float | None] | None = None  # light -> your share of normal; None = back to what was learned
     triggers: list[dict[str, Any]] | None = None
     same_as: StateRef | None = None              # it's really part of that one
+    decline: bool = False                        # no thanks, don't offer to run it again
     unpin: str | None = None                     # drop a fixed level set in an older version
 
 
@@ -84,7 +91,8 @@ class RoomStates:
             lights.append({"light": r, "dims": dim, "learned": learned, "yours": yours, "use": x["use"] if x else None,
                            "usual": bool(x and x.get("usual"))})
         return {
-            "id": i.id if i else None, "key": s["key"] if s else None, "name": i.name if i else s["name"],
+            "id": i.id if i else None, "key": s["key"] if s else None, "keys": s["keys"] if s else [],
+            "right": s["right"] if s else 0, "tried": s["tried"] if s else 0, "last": s["dates"][-1] if s else None, "name": i.name if i else s["name"],
             "named": bool(i) and (not s or i.name != s["auto_name"]), "when": s["when"] if s else None, "time": s["time"] if s else None,
             "days": s["days"] if s else 0, "minutes_a_day": s["minutes_a_day"] if s else 0,
             "hours": s["hours"] if s else [0.0] * 24, "stands_out": s["stands_out"] if s else True,
@@ -94,6 +102,23 @@ class RoomStates:
             "pins": s["pins"] if s else {}, "everywhere": bool(i) and not s and not kept and not i.levels and not i.off,
         }
 
+    # ---- one that has proved itself
+    def offer(self, room: str, page: dict[str, Any]) -> dict[str, Any] | None:
+        """A state whose lights could have been set by Lantern all along: it was right nearly every time, and it isn't
+        just what the curve does anyway. Only ever a question, asked once."""
+        no = self.rt.datalab._get(room, "found_declined")
+        last = max((s["last"] for s in page["states"] if s["last"]), default=None)
+        for s in page["states"]:
+            if not s["key"] or s["use"] or s["tried"] < PROVEN_DAYS or s["right"] < PROVEN * s["tried"]:
+                continue
+            if (date.fromisoformat(last) - date.fromisoformat(s["last"])).days > LATELY or any(keys_match(k, s["keys"]) for k in no):
+                continue
+            does = {x["light"]: v for x in s["lights"] if (v := x["learned"] if x["yours"] is None else x["yours"]) is not None
+                    and (v == 0 or abs(math.log(v)) >= DIFFERENT)}
+            if does:
+                return {k: s[k] for k in ("id", "key", "name", "when", "right", "tried")} | {"lights": does}
+        return None
+
     # ---- right now, for Home
     def now(self, room: str) -> dict[str, Any]:
         e, page = self.rt.intentions, self.page(room)
@@ -102,7 +127,7 @@ class RoomStates:
         return {
             "active": e.active(room), "looks_like": {**short(like), "use": like["use"], "when": like["when"]} if like else None,
             "options": [short(s) for s in page["states"]], "question": e.question(room), "suggestions": e.suggestions(room),
-            "days": page["days"],
+            "days": page["days"], "offer": self.offer(room, page),
         }
 
     def choose(self, room: str, ref: StateRef) -> None:
@@ -122,6 +147,10 @@ class RoomStates:
             if seen["id"] and body.hide:
                 e.remove(seen["id"])
             rt.found.hide(room, seen, body.hide)
+            return
+        if body.decline:
+            if seen:
+                rt.datalab._put(room, "found_declined", rt.datalab._get(room, "found_declined") + [seen["keys"]])
             return
         if body.unpin:
             for sid in (seen or {}).get("patterns", []):

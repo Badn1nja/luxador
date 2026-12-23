@@ -312,3 +312,28 @@ def test_with_adaptive_lighting_old_brightness_is_not_a_preference(lived_in):
 def test_no_history_means_no_states(client):  # noqa: F811
     page = client.get(URL).json()
     assert (page["states"], page["days"]) == ([], 0)
+
+
+# ---------------------------------------------------------------- proving itself
+def _proof(slots):
+    c = _cand(slots)
+    return c["right"], c["tried"]
+
+
+def test_a_day_is_judged_by_the_other_days():
+    same = [s for k in range(8) for s in _evening(k)]
+    assert _proof(same) == (8, 8)
+    assert _proof(same + _evening(8, lamp=90.0)) == (8, 9)                       # one evening it was bright instead
+    assert _proof(same + _evening(8, lamp=0.0)) == (8, 9)                        # or off
+    assert _proof([s for k in range(8) for s in _evening(k, by="lantern")]) == (0, 0)  # its own work proves nothing
+    assert _proof([s for k in range(8) for s in _evening(k, by="user")] + _evening(8, lamp=90.0, by="lantern")) == (8, 8)
+
+
+def test_only_the_recent_days_count():
+    changed = [s for k in range(30) for s in _evening(k, lamp=90.0 if k < 6 else 30.0)]
+    assert _proof(changed) == (14, 14)
+
+
+def test_habits_that_differ_from_day_to_day_prove_nothing():
+    c = _cand([s for k in range(10) for s in _evening(k, lamp=90.0 if k % 2 else 15.0, spot=0.0 if k % 2 else 60.0)])
+    assert c["tried"] == 0 or c["right"] < 0.8 * c["tried"] or not any(x["level"] or x["use"] == "off" for x in c["lights"])

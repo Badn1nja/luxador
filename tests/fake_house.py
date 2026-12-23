@@ -1,0 +1,332 @@
+"""A pretend Home Assistant with one room, for trying Lantern out without touching a real light.
+
+It speaks the parts of Home Assistant's API that Lantern uses, over real HTTP and WebSocket, so nothing in Lantern is
+swapped out. The room behaves like one: lamps light up the room's own sensor, a group follows its bulbs, a bulb that
+lost power ignores what it's told, and someone who dims a lamp shows up as that person.
+
+    python tests/fake_house.py       # then start Lantern with the settings it prints
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import random
+import socket
+import threading
+import time
+import uuid
+from contextlib import suppress
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+
+TOKEN, LANTERN, PERSON = "a-pretend-house", "user-lantern", "user-someone"
+TZ = "Europe/London"
+CEILING, LAMP, STRIP, SOCKET = BULBS = ["light.studio_ceiling", "light.studio_lamp", "light.studio_strip", "light.studio_socket"]
+EVERYTHING, MOOD = "light.studio_all", "light.studio_mood"          # groups, the way Home Assistant makes them
+DESK, SOFA = "binary_sensor.studio_desk", "binary_sensor.studio_sofa"
+LUX, CAST, TV = "sensor.studio_light", "media_player.studio_cast", "media_player.studio_tv"
+GROUPS = {EVERYTHING: BULBS, MOOD: [LAMP, STRIP]}
+MODES = {CEILING: ["color_temp"], LAMP: ["color_temp"], STRIP: ["color_temp", "rgb"], SOCKET: ["onoff"]}
+GAIN = {CEILING: 0.9, LAMP: 0.35, STRIP: 0.15, SOCKET: 0.1}          # lux each adds at the room's sensor, per percent
+
+
+class _Datetime(type(datetime)):
+    def __instancecheck__(cls, x: Any) -> bool:
+        return isinstance(x, datetime)
+
+
+class Clock:
+    """The house's own time. It runs like any clock, and can be moved on."""
+
+    def __init__(self, at: datetime | None = None) -> None:
+        self._at, self._since = at or datetime.now(timezone.utc), time.monotonic()
+
+    def utc(self) -> datetime:
+        return (self._at + timedelta(seconds=time.monotonic() - self._since)).astimezone(timezone.utc)
+
+    def on(self, **kw: float) -> None:
+        self._at += timedelta(**kw)
+
+    def datetime(self) -> type:
+        """A stand-in for the datetime class that goes by this clock."""
+        clock, home = self, ZoneInfo(TZ)
+
+        class Now(datetime, metaclass=_Datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.utc().astimezone(tz) if tz else clock.utc().astimezone(home).replace(tzinfo=None)
+
+        return Now
+
+
+class FakeHouse:
+    def __init__(self, clock: Clock | None = None) -> None:
+        self.clock = clock or Clock()
+        self.states: dict[str, dict[str, Any]] = {}
+        self.said: list[dict[str, Any]] = []      # every state there has been, for the history
+        self.asked: list[dict[str, Any]] = []     # every service call Lantern made
+        self.daylight = 0.0
+        self.refuse = 0                           # answer this many service calls with an error
+        self.away = False                         # turn new connections down
+        self._sockets: set[WebSocket] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        for e, modes in MODES.items():
+            self._put(e, "off", {"supported_color_modes": modes})
+        for g, members in GROUPS.items():
+            self._put(g, "off", {"supported_color_modes": ["color_temp", "rgb"], "entity_id": list(members)})
+        for e in (DESK, SOFA):
+            self._put(e, "off", {"device_class": "occupancy"})
+        self._put(LUX, "0", {"device_class": "illuminance", "unit_of_measurement": "lx"})
+        for e in (CAST, TV):
+            self._put(e, "off", {})
+        self._put("sun.sun", "below_horizon", {"elevation": -20.0})
+        self._put("person.someone", "home", {"user_id": PERSON, "friendly_name": "Alex"})
+
+    # ------------------------------------------------------------ what happens in the house
+    def _put(self, entity: str, state: str, attrs: dict[str, Any], user: str | None = None, at: datetime | None = None) -> None:
+        old, now = self.states.get(entity), (at or self.clock.utc()).isoformat()
+        name = entity.split(".")[1].replace("_", " ").capitalize()
+        attrs = {"friendly_name": name, **attrs}
+        if old and old["state"] == state and old["attributes"] == attrs:
+            return
+        new = {"entity_id": entity, "state": state, "attributes": attrs, "last_updated": now,
+               "last_changed": old["last_changed"] if old and old["state"] == state else now,
+               "context": {"id": uuid.uuid4().hex, "parent_id": None, "user_id": user}}
+        self.states[entity] = new
+        self.said.append(new)
+        if self._loop:
+            event = {"id": 2, "type": "event", "event": {"event_type": "state_changed", "data": {
+                "entity_id": entity, "old_state": old, "new_state": new}}}
+            for ws in list(self._sockets):
+                self._loop.create_task(self._tell(ws, event))
+
+    async def _tell(self, ws: WebSocket, msg: dict[str, Any]) -> None:
+        with suppress(Exception):
+            await ws.send_text(json.dumps(msg))
+
+    def level(self, entity: str) -> float:
+        """Percent, as anyone in the room would see it."""
+        st = self.states[entity]
+        return 0.0 if st["state"] != "on" else (st["attributes"].get("brightness") or 255) / 2.55
+
+    def _light(self, entity: str, pct: float, user: str | None, at: datetime | None = None, **attrs: Any) -> None:
+        for e in GROUPS.get(entity, [entity]):
+            old = self.states[e]
+            if old["state"] == "unavailable":
+                continue  # no power: it hears nothing
+            keep = {"supported_color_modes": MODES[e]}
+            if pct > 0 and MODES[e] != ["onoff"]:
+                was = {k: old["attributes"][k] for k in ("color_temp_kelvin", "rgb_color") if k in old["attributes"]}
+                keep |= {"color_temp_kelvin": 2700, **was, **{k: v for k, v in attrs.items() if v is not None}, "brightness": max(1, round(pct * 2.55))}
+            self._put(e, "on" if pct > 0 else "off", keep, user, at)
+        self._follow(user, at)
+
+    def _follow(self, user: str | None = None, at: datetime | None = None) -> None:
+        """What goes with the bulbs: their groups, and the light they throw on the sensor."""
+        for g, members in GROUPS.items():
+            up = [self.level(e) for e in members if self.states[e]["state"] == "on"]
+            dead = all(self.states[e]["state"] == "unavailable" for e in members)
+            attrs = {"supported_color_modes": ["color_temp", "rgb"], "entity_id": list(members)}
+            if up:
+                attrs["brightness"] = round(sum(up) / len(up) * 2.55)
+            self._put(g, "unavailable" if dead else "on" if up else "off", attrs, user, at)
+        lux = self.daylight + sum(self.level(e) * k for e, k in GAIN.items())
+        self._put(LUX, str(round(lux, 1)), {"device_class": "illuminance", "unit_of_measurement": "lx"}, None, at)
+
+    def _do(self, fn, *args: Any, **kw: Any) -> None:
+        """Run it on the house's own loop, and wait until it's done."""
+        if not self._loop:
+            fn(*args, **kw)
+            return
+
+        async def run() -> None:
+            fn(*args, **kw)
+        asyncio.run_coroutine_threadsafe(run(), self._loop).result(5)
+
+    def set(self, entity: str, state: str, **attrs: Any) -> None:
+        self._do(lambda: self._put(entity, state, {**self.states[entity]["attributes"], **attrs}))
+
+    def dim(self, entity: str, pct: float) -> None:
+        """Someone does this in the app."""
+        self._do(self._light, entity, pct, PERSON)
+
+    def day(self, lux: float) -> None:
+        def run() -> None:
+            self.daylight = lux
+            self._follow()
+        self._do(run)
+
+    def power(self, entity: str, on: bool) -> None:
+        """Cut a bulb's power, or give it back: like real ones, it comes up at full whatever it was before."""
+        def run() -> None:
+            if on:
+                self._put(entity, "on", {"supported_color_modes": MODES[entity], "brightness": 255, "color_temp_kelvin": 2700})
+            else:
+                self._put(entity, "unavailable", {"supported_color_modes": MODES[entity]})
+            self._follow()
+        self._do(run)
+
+    def hang_up(self, stay_away: bool = False) -> None:
+        """Home Assistant restarts, or the network drops."""
+        self.away = stay_away
+
+        async def run() -> None:
+            for ws in list(self._sockets):
+                with suppress(Exception):
+                    await ws.close()
+        asyncio.run_coroutine_threadsafe(run(), self._loop).result(5)
+
+    def evenings(self, days: int, start: str = "19:00", hours: float = 3.0, seed: int = 1) -> None:
+        """A past: every evening someone sits on the sofa with the TV on, dims the lamp and turns the ceiling light off."""
+        rnd, home, now = random.Random(seed), ZoneInfo(TZ), self.clock.utc()
+        today, light = now.astimezone(home).date(), self.daylight
+        first = (now - timedelta(days=days + 1)).isoformat()
+        self.said = [{**s, "last_updated": first, "last_changed": first} for s in self.states.values()]  # how it stood then
+        h, m = map(int, start.split(":"))
+        for back in range(days, -1, -1):
+            d = today - timedelta(days=back)
+
+            def at(minutes: float) -> datetime:
+                return (datetime(d.year, d.month, d.day, tzinfo=home) + timedelta(minutes=minutes)).astimezone(timezone.utc)
+            for k in range(14, 36):  # daylight, every half hour from seven to half past five
+                if at(k * 30) < now:
+                    self.daylight = round(max(0.0, 600 * math.sin(math.pi * (k / 2 - 8) / 8)), 1)
+                    self._follow(None, at(k * 30))
+            if not back:
+                break
+            begin, end = h * 60 + m + rnd.uniform(-10, 10), h * 60 + m + hours * 60 + rnd.uniform(-10, 10)
+            self._put(SOFA, "on", {"device_class": "occupancy"}, None, at(begin))
+            self._put(TV, "playing", {}, None, at(begin + 1))
+            self._light(LAMP, 30 + rnd.uniform(-2, 2), PERSON, at(begin + 2))
+            self._light(STRIP, 30 + rnd.uniform(-2, 2), PERSON, at(begin + 2.5))
+            self._put(TV, "off", {}, None, at(end))
+            self._light(LAMP, 0, PERSON, at(end + 1))
+            self._light(STRIP, 0, PERSON, at(end + 1.5))
+            self._put(SOFA, "off", {"device_class": "occupancy"}, None, at(end + 2))
+        self.daylight = light
+        self._follow()
+
+    # ------------------------------------------------------------ Home Assistant's side of it
+    def app(self) -> FastAPI:
+        app = FastAPI()
+
+        def check(req: Request) -> None:
+            if req.headers.get("authorization") != f"Bearer {TOKEN}":
+                raise HTTPException(401)
+
+        @app.get("/api/config")
+        async def config(req: Request) -> dict[str, Any]:
+            check(req)
+            return {"time_zone": TZ, "latitude": 51.5, "longitude": -0.12}
+
+        @app.get("/api/states")
+        async def states(req: Request) -> list[dict[str, Any]]:
+            check(req)
+            return list(self.states.values())
+
+        @app.get("/api/history/period/{start:path}")
+        async def history(start: str, req: Request, filter_entity_id: str, end_time: str) -> list[list[dict[str, Any]]]:
+            check(req)
+            a, b = datetime.fromisoformat(start.replace(" ", "+")), datetime.fromisoformat(end_time.replace(" ", "+"))
+            out = []
+            for e in filter_entity_id.split(","):
+                rows = [(datetime.fromisoformat(s["last_updated"]), s) for s in self.said if s["entity_id"] == e]
+                before = [s for t, s in rows if t <= a][-1:]
+                series = before + [s for t, s in rows if a < t <= b]
+                if series:
+                    out.append(series)
+            return out
+
+        @app.post("/api/services/{domain}/{service}")
+        async def call(domain: str, service: str, req: Request) -> list[Any]:
+            check(req)
+            body = await req.json()
+            self.asked.append({"at": self.clock.utc(), "service": f"{domain}.{service}", **body, "refused": self.refuse > 0})
+            if self.refuse:
+                self.refuse -= 1
+                raise HTTPException(500)
+            if domain == "light":
+                e = body["entity_id"]
+                pct = 0.0 if service == "turn_off" else body.get("brightness_pct", self.level(e) or 100)
+                self._light(e, pct, LANTERN, color_temp_kelvin=body.get("color_temp_kelvin"), rgb_color=body.get("rgb_color"))
+            return []
+
+        @app.post("/pretend")
+        async def pretend(req: Request) -> dict[str, float]:
+            """Make something happen: {"entity": …, "state": …}, {"entity": …, "dim": 30} as a person, or {"daylight": 200}."""
+            b = await req.json()
+            if "daylight" in b:
+                self.daylight = float(b["daylight"])
+                self._follow()
+            elif "dim" in b:
+                self._light(b["entity"], float(b["dim"]), PERSON)
+            else:
+                self._put(b["entity"], b["state"], self.states[b["entity"]]["attributes"])
+            return {e: round(self.level(e)) for e in BULBS} | {"lux": float(self.states[LUX]["state"])}
+
+        @app.websocket("/api/websocket")
+        async def socket_(ws: WebSocket) -> None:
+            await ws.accept()
+            if self.away:
+                await ws.close()
+                return
+            await ws.send_text(json.dumps({"type": "auth_required"}))
+            with suppress(WebSocketDisconnect, RuntimeError):
+                ok = json.loads(await ws.receive_text()).get("access_token") == TOKEN
+                await ws.send_text(json.dumps({"type": "auth_ok" if ok else "auth_invalid"}))
+                while ok:
+                    msg = json.loads(await ws.receive_text())
+                    if msg["type"] == "subscribe_events":
+                        self._sockets.add(ws)
+                    result = {
+                        "auth/current_user": {"id": LANTERN},
+                        "config/area_registry/list": [{"area_id": "studio", "name": "Studio"}],
+                        "config/device_registry/list": [],
+                        "config/entity_registry/list": [{"entity_id": e, "area_id": "studio"} for e in self.states if "studio" in e],
+                        "recorder/statistics_during_period": {},
+                    }.get(msg["type"])
+                    await ws.send_text(json.dumps({"id": msg["id"], "type": "result", "success": True, "result": result}))
+            self._sockets.discard(ws)
+
+        return app
+
+    def open(self, port: int = 0) -> str:
+        """Start it, and say where it is."""
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", port))
+        self._server = uvicorn.Server(uvicorn.Config(self.app(), log_level="error"))
+
+        async def serve() -> None:
+            self._loop = asyncio.get_running_loop()
+            await self._server.serve(sockets=[sock])
+        self._thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+        self._thread.start()
+        until = time.monotonic() + 10
+        while not self._server.started and time.monotonic() < until:
+            time.sleep(0.01)
+        return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+    def close(self) -> None:
+        self._server.should_exit = True
+        self._thread.join(5)
+
+
+if __name__ == "__main__":
+    house = FakeHouse()
+    house.evenings(14)
+    where = house.open(8124)
+    print(f"""A pretend house with one room, Studio, and two weeks of evenings to import. Start Lantern in it with:
+
+    LANTERN_HA_URL={where}  LANTERN_HA_TOKEN={TOKEN}  LANTERN_DRY_RUN=false
+
+Make things happen by posting to {where}/pretend, e.g. {{"entity": "{SOFA}", "state": "on"}}""", flush=True)
+    with suppress(KeyboardInterrupt):
+        while True:
+            time.sleep(60)
+    house.close()

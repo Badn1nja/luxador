@@ -23,7 +23,8 @@ A state is something a room does again and again, such as "Weekday evening, TV a
 room's own history, once something has happened on at least three days. None are made up. On **States** you can see when
 each one happens and what each light does then, as a share of what the curve would give.
 
-A state only sets the lights if you turn on **Let it set the lights**. You can also rename it, change any light, say it's
+A state only sets the lights if you turn on **Let it set the lights**. Once one has proved itself, Home asks if you want
+that: it has to have been right at least four times out of five, on at least six days, each judged by the other days. You can also rename it, change any light, say it's
 the same as another, or hide it. If Adaptive Lighting is installed, Lantern only learns which lights you use from old
 history, because it can't tell who chose the brightness.
 
@@ -43,6 +44,16 @@ you change any hour. Before and after the night, lights ease between the two lev
 |---|---|
 | `dry_run` | `true` = log only, `false` = drive the lights |
 | `tick_seconds` | How often rooms are re-evaluated |
+
+## When you change a light yourself
+
+You win. The light goes to exactly what you set, at any hour, and drifts back slowly while you stay in the room. If you
+switch it off, it stays off until the room empties.
+
+## Groups of lights
+
+If a room has a Home Assistant group as well as the lights in it, Lantern sets the lights and leaves the group alone, so
+no bulb is told two things at once. **Setup › Lights** shows which, and can take them out for you.
 
 ## One controller per light
 

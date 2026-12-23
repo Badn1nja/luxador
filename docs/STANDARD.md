@@ -99,7 +99,7 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 4. **Locks**: a locked setting can't be changed by 3, by a reset, or by any future auto-tuning, until unlocked.
 
 At run time, on top of the settings: the room's **state** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
-out), then **manual nudges** (decay away over the half-life), then **pins** from learned patterns
+out), then **changes by hand** (they wear off over the half-life; off lasts until the room empties), then **pins** from learned patterns
 (pinned / off / ignore for a light in a learned pattern; a moment unlike any pattern matches none).
 
 ## 4. The pipeline (every tick, every light)
@@ -114,12 +114,17 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 | 4 | `light` | the light's curve mode, × scale, + offset |
 | 4b | `intention` | the room's state, if one is on: × its share of the usual level, or the light's own share, warmer/cooler, or off for lights it silences. `fixed` and `switch` lights keep their level |
 | 5 | `layers` | TV / party / sleep / wake blended by weight; seasonal lift |
-| 6 | `manual` | the decaying punch from a manual change |
-| 7 | `clamp` | the light's min/max |
+| 6 | `clamp` | the light's min/max and the night cap: limits on what Lantern does by itself |
+| 7 | `manual` | what a person did: exactly the level they set, wearing off over the half-life. Off stays off until the room empties. No limit holds this back |
 | 8 | `pins` | pattern pin / off / ignore, when the moment fits a learned pattern |
-| 9 | `output` | fade time (soft start/stop); only sent if it changed |
+| 9 | `output` | fade time (soft start/stop); only sent if anyone could see the difference (1 % or 50 K), and never while a fade is still on its way there |
 
 ## 5. Invariants (always true; tested)
+
+* What a person sets is what the light goes to, day or night. A light switched off by hand isn't switched on again while
+  someone is in.
+* Out of touch with Home Assistant, Lantern does nothing at all: not knowing isn't the same as nobody in.
+* A bulb is only ever set once: a Home Assistant group that shares bulbs with another light is left alone.
 
 * Nobody present (after the clear delay) → the light is off, unless pinned.
 * A light with `enabled: false`, or `ignore` pinned, is never sent a command.

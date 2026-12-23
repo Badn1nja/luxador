@@ -436,7 +436,15 @@ def resolve_room(
 
         # 3. Apply Luxie Learned Baseline Offset + User Punching-Bag Residual
         # Only add learned/punch offsets if role is active (>0) or explicitly punched on
-        punch_residual = compute_punch_residual(punches.get(role), now)
+        punch = punches.get(role)
+        punch_residual = compute_punch_residual(punch, now)
+        if standard and working_pct > 0 and ls.curve != "switch":  # limits are for what Lantern does, not for what people do
+            low, high = ls.min_pct, min(ls.max_pct, lid)
+            limited = max(low, min(high, working_pct))
+        else:
+            low, high, limited = 0.0, 100.0, working_pct
+        if standard and working_pct <= 0 and 0 < punch_residual < house.curve.min_pct:
+            punch_residual = 0.0  # turned up by hand while it isn't needed: go out at the end, don't glow for hours
 
         notes: list[str] = []
         if season and season.get("warp_minutes"):
@@ -451,12 +459,12 @@ def resolve_room(
         if offline:
             notes.append(f"Skipped offline bulbs cleanly: {', '.join(offline)}")
 
-        if working_pct <= 0.0 and punch_residual <= 0.0:
+        if (punch and punch.off) or (working_pct <= 0.0 and punch_residual <= 0.0):
             final_pct = 0
             applied_learned = 0.0
         else:
             applied_learned = 0.0
-            final_pct = int(max(0, min(100, round(working_pct + punch_residual))))
+            final_pct = int(max(1 if working_pct > 0 else 0, min(100, round(limited + punch_residual))))
             if season and final_pct > 0 and season.get("boost_now_pct"):
                 boosted = int(min(100, round(final_pct * (1 + season["boost_now_pct"] / 100.0))))
                 if boosted != final_pct:
@@ -470,14 +478,14 @@ def resolve_room(
             if overlay_delta or season:
                 trace.append({"stage": "layers", "out": round(working_pct, 1),
                               "note": ", ".join(n for n in notes if "easing" in n or "Winter" in n or "Season" in n) or "extras"})
-            if punch_residual:
+            if final_pct > 0 and not punch_residual and ls.curve != "switch":
+                final_pct = int(max(low, min(high, final_pct)))  # the winter lift has limits too
+            if round(limited) != round(working_pct):
+                trace.append({"stage": "clamp", "out": round(limited), "note": f"kept between {low:.0f}% and {high:.0f}%"})
+            if punch and punch.off:
+                trace.append({"stage": "manual", "out": 0, "note": "switched off by hand, until the room empties"})
+            elif punch_residual:
                 trace.append({"stage": "manual", "out": final_pct, "note": f"changed by hand, {punch_residual:+.0f}% and wearing off"})
-            if final_pct > 0 and ls.curve != "switch":
-                hi = min(ls.max_pct, lid)
-                clamped = int(max(ls.min_pct, min(hi, final_pct)))
-                if clamped != final_pct:
-                    trace.append({"stage": "clamp", "out": clamped, "note": f"kept between {ls.min_pct:.0f}% and {hi:.0f}%"})
-                final_pct = clamped
             if pin and pin.get("mode") in ("pinned", "off"):
                 final_pct = int(pin.get("brightness") or 0) if pin["mode"] == "pinned" else 0
                 if pin["mode"] == "pinned" and pin.get("kelvin"):

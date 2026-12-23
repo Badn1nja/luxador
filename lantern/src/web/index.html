@@ -476,7 +476,14 @@
         <div class="acts">${g.kind === "new" ? `<input aria-label="Name for this" placeholder="Name it, e.g. Reading" maxlength="40">` : ""}${btn(g.kind === "new" ? "Save it" : "Yes", "guess", { ...me, yes: 1 }, "go")}${btn("No", "guess", me)}</div></div>`);
       for (const x of s.suggestions) out.push(`<div class="note"><b>${x.light ? `During ${esc(x.name)}, change ${esc(nice(x.light))}` : `Change ${esc(x.name)}`} from ${FMT.share(x.from)} to ${FMT.share(x.to)} of normal?</b><p class="sub">${esc(nice(x.why))}.</p>
         <div class="acts">${btn("Change it", "suggest", { ...me, id: x.id, light: x.light, yes: 1 }, "go")}${btn(`Keep ${FMT.share(x.from)}`, "suggest", { ...me, id: x.id, light: x.light })}</div></div>`);
-      if (r.shape) out.push(`<div class="note"><b>Use this room's own shape of the day?</b><p class="sub">Over ${many(r.shape.days, "day")}, its lights weren't one level: they changed through the day like this.${r.shape.by_machine ? " Something automatic, probably Adaptive Lighting, set a good part of that." : ""}</p>
+      if (s.offer) {
+        const o = s.offer, by = {}, ref = { id: o.id, key: o.id ? null : o.key };
+        Object.entries(o.lights).forEach(([l, v]) => (by[v ? `at ${FMT.share(v)} of normal` : "off"] ||= []).push(nice(l)));
+        out.push(`<div class="note"><b>Let Lantern set the lights for “${esc(o.name)}”?</b><p class="sub">${o.right === o.tried ? `All ${o.tried} times` : `${o.right} of the last ${o.tried} times`} it happened, the lights ended up as it would have set them: ${esc(Object.entries(by).map(([v, l]) => `${l.join(" and ")} ${v}`).join("; "))}.</p>
+        <div class="acts">${btn("Let it", "useState", { ...me, ref }, "go")}${btn("No thanks", "declineState", { ...me, ref })}</div></div>`);
+      }
+      const top = r.shape && Math.max(...r.shape.shape), flat = r.shape && top - Math.min(...r.shape.shape) < 10;
+      if (r.shape && !s.offer) out.push(`<div class="note"><b>${flat ? "Use the brightness this room usually has?" : "Use this room's own shape of the day?"}</b><p class="sub">Over ${many(r.shape.days, "day")}, ${flat ? `its lights were at about ${FMT.pct(top)} when it was dark, not at full.` : "its lights weren't one level: they changed through the day like this."}${r.shape.by_machine ? " Something automatic, probably Adaptive Lighting, set a good part of that." : ""}</p>
         <div class="bars mini" aria-hidden="true">${r.shape.shape.map(v => `<i style="height:${v}%;background:${shade(v)}"></i>`).join("")}</div><div class="ticks">${[0, 6, 12, 18].map(h => `<span>${hm(h * 60)}</span>`).join("")}</div>
         <div class="acts">${btn("Use it", "shape", { ...me, body: { learned: true } }, "go")}${btn("No thanks", "shape", { ...me, body: { dismiss: true } })}</div></div>`);
       return out.join("");
@@ -484,6 +491,7 @@
     DO.pickState = (d) => { HOME.pick = HOME.pick === d.room ? null : d.room; return refresh(); };
     DO.hold = async (d) => { await api(`rooms/${d.room}/state/now`, d.ref ? JSON.parse(d.ref) : {}); HOME.pick = null; say(d.ref ? "Holding it until the room empties." : "Let go."); await refresh(); };
     DO.useState = async (d) => { await api(`rooms/${d.room}/states`, { ...JSON.parse(d.ref), use: true }); say("From now on it sets the lights whenever the room looks like this."); await refresh(); };
+    DO.declineState = async (d) => { await api(`rooms/${d.room}/states`, { ...JSON.parse(d.ref), decline: true }); say("Fine. You can still turn it on in States."); await refresh(); };
     DO.guess = async (d, b) => { await api(`rooms/${d.room}/guess`, { yes: !!d.yes, name: b.parentNode.querySelector("input")?.value || null }); await refresh(); };
     DO.suggest = async (d) => { await api(`rooms/${d.room}/suggestions/${d.id}`, { accept: !!d.yes, light: d.light || null }); await refresh(); };
     DO.shape = async (d) => { await api(`rooms/${d.room}/day`, JSON.parse(d.body)); HOME.strips = {}; say("Saved."); await refresh(); };
@@ -544,7 +552,8 @@
       host.innerHTML = `<div class="note stack" style="scroll-margin-top:60px"><div class="field"><div class="fl"><label for="arName">Room name</label></div><div class="fc"><input id="arName" maxlength="40" value="${esc(p.friendly_name)}" placeholder="e.g. Bedroom"></div></div>
         <div><h3>Lights to include</h3>${free.map(e => tick("arLight", e, chosen.has(e))).join("") || `<p class="sub">No free lights here. They may already be in another room.</p>`}</div>
         <div><h3>How it knows someone's there</h3>${(c.presence || []).map(e => tick("arPres", e, p.presence.includes(e))).join("") || `<p class="sub">No presence or motion sensor found. You can add one later in Setup.</p>`}</div>
-        ${one("arLux", "Light sensor", c.lux || [], p.lux_sensor, (c.lux || []).length > 1 ? "The one that sees the room's own light, away from a lamp or window" : "")}${one("arMedia", "TV or media player", c.media || [], (p.media_sensors || [])[0])}
+        ${(c.media || []).length ? `<div><h3>TV and music</h3>${c.media.map(e => tick("arMedia", e, (p.media_sensors || []).includes(e))).join("")}</div>` : ""}
+        ${one("arLux", "Light sensor", c.lux || [], p.lux_sensor, (c.lux || []).length > 1 ? "The one that sees the room's own light, away from a lamp or window" : "")}
         <div class="acts">${btn("Add this room", "createRoom", {}, "go")}${btn("Cancel", "cancelRoom")}</div></div>`;
       host.scrollIntoView({ block: "start" });
     };
@@ -554,9 +563,9 @@
       let id = $("addForm").dataset.room || slug(name);
       if (!name || !id) throw new Error("Give the room a name, using at least one letter or number.");
       while (V.rooms.some(r => r.room === id)) id = `${id.slice(0, 38)}_2`;
-      picked("arLight").forEach(e => { let g = NEWROOM[e] || slug(entName(e)) || "light"; while (lights[g]) g = `${g.slice(0, 38)}_2`; lights[g] = [e]; });
+      picked("arLight").forEach(e => { let g = NEWROOM[e] || slug(entName(e).replace(/ \(group of \d+\)$/, "")) || "light"; while (lights[g]) g = `${g.slice(0, 38)}_2`; lights[g] = [e]; });
       if (!Object.keys(lights).length) throw new Error("Tick at least one light.");
-      await api("house/rooms", { room: id, friendly_name: name, lights, presence: picked("arPres"), lux_sensor: $("arLux").value || null, media_sensors: [$("arMedia").value].filter(Boolean) });
+      await api("house/rooms", { room: id, friendly_name: name, lights, presence: picked("arPres"), lux_sensor: $("arLux").value || null, media_sensors: picked("arMedia") });
       ENT = null; HOME.added = id;
       await loadRooms(); setRoom(id); scrollTo(0, 0);
       await go("home");
@@ -722,7 +731,7 @@
       const chips = `${s.now ? `<span class="chip on">Now</span>` : ""} ${s.use ? `<span class="chip">In use</span>` : ""}`;
       const pins = Object.entries(s.pins || {}), others = ST.data.states.filter(x => x !== s && (x.id || x.key));
       return `<section class="card" id="st-${k}">${fold(`st:${V.room}:${s.id || s.name}`, `<div><h2>${esc(s.name)}</h2><small>${sub}</small></div><span>${chips}</span>`, `<div class="stack">
-        ${s.key ? toggle("Let it set the lights", s.use, { on: "stUse", data: { ref }, help: "Whenever the room looks like this. Off, it's only recognised." }) : ""}
+        ${s.key ? toggle("Let it set the lights", s.use, { on: "stUse", data: { ref }, help: `Whenever the room looks like this. Off, it's only recognised.${s.tried > 3 ? ` It would have been right ${s.right} of the last ${s.tried} times.` : ""}` }) : ""}
         <div><h3>What each light does</h3>${s.lights.map(x => stLight(s, x, ref)).join("")}
           ${range("Colour", s.kelvin_offset, { min: -1500, max: 1500, step: 50, fmt: "warm", on: "stKelvin", data: { ref } })}</div>
         ${pins.length ? `<div class="note"><b>Fixed in an older version</b>${pins.map(([l, p]) => `<div class="row"><span>${esc(nice(l))}: ${esc(p.mode === "pinned" ? `always ${Math.round(p.pct ?? p.level ?? 0)}%` : p.mode)}</span>${btn("Remove", "stUnpin", { ref, light: l }, "mini")}</div>`).join("")}</div>` : ""}
@@ -1032,14 +1041,16 @@
     function suLights(raw) {
       const bulbs = raw.bulbs || {}, zones = zonesOf(raw), owner = {}, taken = new Set(Object.values(bulbs).flat()), sel = SETUP.sel;
       zones.forEach(([z, x]) => (x.lights || []).forEach(l => owner[l] = z));
+      const dbl = SETUP.struct.left_alone?.[V.room], names = (l) => l.map(x => esc(nice(x))).join(", "), one = dbl && Object.keys(dbl.groups).length === 1;
       const where = [["room", "The whole room"], ...zones.map(([z]) => [z, nice(z)])], free = (ENT.lights || []).filter(x => !taken.has(x.entity_id) && !x.room);
-      return card("Lights in this room", `${zones.length ? "Choose the spot each one belongs to. " : ""}Tick two or more to merge bulbs that should always act as one.`, `<div>${Object.keys(bulbs).map(g => `<div class="item" style="flex-wrap:wrap"><label class="acts" style="flex:1 1 200px;flex-wrap:nowrap"><input type="checkbox" ${sel.has(g) ? "checked" : ""} data-on="suSel"${dat({ g })}><span style="min-width:0"><b>${esc(nice(g))}</b><small>${bulbs[g].map(e => esc(entName(e))).join(", ")}</small></span></label>
+      return card("Lights in this room", `${zones.length ? "Choose the spot each one belongs to. " : ""}Tick two or more to merge bulbs that should always act as one.`, `${dbl ? `<div class="note"><b>${many(Object.keys(dbl.groups).length, "group")} left alone</b><p class="sub">${one ? "It repeats" : "They repeat"} lights that are here already, so Lantern sets those lights and not the ${one ? "group" : "groups"}.${dbl.missing.length ? ` But ${dbl.missing.map(e => esc(entName(e))).join(" and ")} can only be reached through a group, so Lantern doesn't set ${dbl.missing.length > 1 ? "them" : "it"} yet.` : ""}</p><div class="acts">${btn(`Take the ${one ? "group" : "groups"} out${dbl.missing.length ? ` and add ${dbl.missing.length > 1 ? "those lights" : "that light"}` : ""}`, "suUngroup", {}, "go")}</div></div>` : ""}<div>${Object.keys(bulbs).map(g => `<div class="item" style="flex-wrap:wrap"><label class="acts" style="flex:1 1 200px;flex-wrap:nowrap"><input type="checkbox" ${sel.has(g) ? "checked" : ""} data-on="suSel"${dat({ g })}><span style="min-width:0"><b>${esc(nice(g))}</b><small>${dbl?.groups[g] ? `Left alone: the same as ${names(dbl.groups[g])}` : bulbs[g].map(e => esc(entName(e))).join(", ")}</small></span></label>
           <div class="acts">${zones.length ? `<select aria-label="Where ${esc(nice(g))} belongs" data-on="suMove"${dat({ g })}>${options(where, owner[g] || "room")}</select>` : ""}${bulbs[g].length > 1 ? btn("Split", "suSplit", { g }, "mini") : ""}${btn("Remove", "suLightDel", { g }, "bad mini")}</div></div>`).join("")}</div>
         <div class="acts">${addFrom("Add a light", free, "suLightAdd")}${btn(`Merge ${sel.size > 1 ? sel.size : "the ticked ones"}`, "suMerge", {}, "", sel.size < 2 ? "disabled" : "")}</div>`);
     }
     ON.suSel = (v, d) => { SETUP.sel[v ? "add" : "delete"](d.g); return refresh(); };
     ON.suMove = (v, d) => house("/lights/move", { light: d.g, zone: v }, "POST", "Moved.");
     ON.suLightAdd = (v) => v && house("/lights", { entity: v, zone: "room" }, "POST", "Added.");
+    DO.suUngroup = () => house("/lights/ungroup", null, "POST", "Done. Every bulb is set once now.");
     DO.suSplit = (d) => house(`/lights/${d.g}/split`, null, "POST", "Split.");
     DO.suLightDel = async (d) => { if (await ask(`Remove ${nice(d.g)} from this room?\n\nThe light itself is left alone.`, { ok: "Remove", bad: true })) await house(`/lights/${d.g}`, null, "DELETE", "Removed."); };
     DO.suMerge = async () => { const groups = [...SETUP.sel], name = slug(await ask(`Merge ${groups.map(nice).join(", ")} into one light called:`, { input: true, value: nice(groups[0]), ok: "Merge" })); if (name) { SETUP.sel.clear(); await house("/lights/merge", { groups, name }, "POST", "Merged."); } };

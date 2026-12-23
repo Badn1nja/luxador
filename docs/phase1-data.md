@@ -29,7 +29,7 @@ there is exactly one source of truth.
 | `sun_elev` | Sun elevation in degrees | `sun.sun` |
 | `occupied` | Any room or zone presence sensor on during the slot | room `presence` |
 | `zones` | Zones occupied during the slot | room zones |
-| `media` | TV playing | room `media_sensor` |
+| `media` | Any TV or music player playing | room `media_sensors` |
 | `lights` | Per-role brightness % at slot midpoint (max of the role's bulbs; 0 = off) | room `bulbs` |
 | `set_by` | Who set that level: `lantern`, `user`, `adaptive_lighting`, `automation`, or `integration` (a wall switch, remote or unknown device). Absent for imported history: HA doesn't keep it | HA context, live only |
 | `light_max` | Brightest role | derived |
