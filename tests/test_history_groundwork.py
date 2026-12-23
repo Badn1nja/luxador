@@ -88,7 +88,7 @@ def test_a_slow_fade_is_not_mistaken_for_a_person(monkeypatch):
     async def sent(*_):
         return None
 
-    monkeypatch.setattr(br, "_call_service", sent)
+    monkeypatch.setattr(br, "call", sent)
     br.states["light.a"] = _light(None, state="off", supported_color_modes=["brightness"])
     asyncio.run(br.apply_role(RoleEvaluation(
         role="lamp", entities=["light.a"], on=True, brightness_pct=80, color=ColorOutput(mode="keep"),

@@ -105,3 +105,63 @@ def test_a_day_in_the_life(start, seed):
     got = live(home, seed, hours=12)
     assert got["wrong"] == []
     assert max(got["commands_an_hour"].values()) < 20
+
+
+def switching(home, seed: int, hours: float) -> list[str]:
+    """A dark day of switching the whole room by hand, from the page and from Home Assistant, whatever else goes wrong."""
+    house, rnd, wrong = home.house, random.Random(seed), []
+    assert home.web.post("/api/house/rooms/studio/control", json={"on": True}).status_code == 200
+    dropdown, names = home.rt.controls.made["studio"]["entity"], home.rt.controls.NAMES
+    here, empty_for, in_for, trouble, cut = False, 60, 0, 0, None
+    mode, until, seen, since, asked = "auto", None, False, 0, 0
+    for _ in range(int(hours * 60 / STEP)):
+        if rnd.random() < 0.06:
+            here = not here
+            house.set(SOFA, "on" if here else "off")
+        if rnd.random() < 0.05:
+            new = rnd.choice([m for m in names if m != mode])
+            occupied = here or empty_for < 4  # it takes three minutes to be sure nobody's there
+            if rnd.random() < 0.5:
+                house.pick(dropdown, names[new])
+                home.pass_time(seconds=0)  # it reacts to that at once, not at the next look
+                until = "empty" if new == "on" or occupied else "changed"
+            else:
+                until = "changed" if rnd.random() < 0.3 else "empty"
+                home.web.post("/api/rooms/studio/switch", json={"mode": new, "until": until})
+                home.heard()
+                if new == "off" and until == "empty" and not occupied:
+                    new = "auto"  # it's empty, so it's off by itself
+            mode, seen, since = new, occupied, 0
+        if cut is None and rnd.random() < 0.01:
+            house.power(cut := rnd.choice([LAMP, STRIP]), False)
+        elif cut and rnd.random() < 0.2:
+            house.power(cut, True)
+            cut = None
+        if rnd.random() < 0.01:
+            house.refuse = 2
+        trouble = 6 if house.refuse else max(0, trouble - STEP)
+        if rnd.random() < 0.02:
+            house.hang_up()
+        home.pass_time(minutes=STEP)
+        in_for, empty_for = (in_for + STEP, 0) if here else (0, empty_for + STEP)
+        since += STEP
+        seen = seen or here
+        if mode in ("on", "off") and until == "empty" and ((seen and empty_for >= 4) or (mode == "on" and since > 364)):
+            mode = "auto"
+        n, asked = asked, len([a for a in house.asked if a["service"].startswith("light.")])
+        settled = since >= 6 and not trouble and not (0 < empty_for < 10) and in_for != STEP and not 354 < since < 366
+        lit = {e: v for e, v in home.lit().items() if e != cut}
+        want = {"on": True, "off": False, "auto": here}.get(mode)
+        if settled and want is not None and any(bool(v) != want for v in lit.values()):
+            wrong.append(f"{house.clock.utc():%H:%M} {mode} for {since} min, here={here}: {lit}")
+        if settled and mode == "alone" and asked != n:
+            wrong.append(f"{house.clock.utc():%H:%M} it was to be left alone")
+        if settled and house.states[dropdown]["state"] != names[mode]:
+            wrong.append(f"{house.clock.utc():%H:%M} the dropdown says {house.states[dropdown]['state']}, it's {mode}")
+    return wrong
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_day_of_switching(start, seed):
+    home = start(FakeHouse(Clock(datetime(2026, 11, 17, 8, 0, tzinfo=timezone.utc))))
+    assert switching(home, seed, hours=12) == []

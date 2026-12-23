@@ -8,6 +8,7 @@ thing controlling each light. Learned from your house, never a black box.
 
 * **Remembers** what the house did: lights, presence, light level and TV, on a 5-minute grid, with who changed what.
 * **Learns** what goes together and what you change by hand, and turns it into suggestions. Never changes anything silently.
+* **Switches** whole rooms: automatic, on, off or leave alone, from Lantern or from Home Assistant.
 * **Lights** each room: presence × darkness → the curve → each light's settings. It explains every level it sets.
 
 ## Install as a Home Assistant app

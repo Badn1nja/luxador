@@ -145,6 +145,17 @@ def test_losing_home_assistant_leaves_the_lights_alone(home):
     assert home.lit() == was  # still someone in
 
 
+def test_nothing_is_missed_while_connecting(home):
+    home.pass_time()
+    home.house.meanwhile.append(lambda: home.house._put(DESK, "on", home.house.states[DESK]["attributes"]))
+    home.house.hang_up()
+    until = time.monotonic() + 5
+    while home.house.meanwhile and time.monotonic() < until:
+        time.sleep(0.01)
+    home.pass_time(steps=3)  # waits until Lantern knows everything
+    assert all(home.lit().values())
+
+
 def test_a_light_used_while_out_of_touch_still_counts(home):
     home.house.set(DESK, "on")
     home.pass_time(steps=3)

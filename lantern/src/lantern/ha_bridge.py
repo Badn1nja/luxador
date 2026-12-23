@@ -8,7 +8,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import httpx
 import websockets
@@ -218,30 +218,48 @@ class HABridge:
 
         while not self._stop:
             try:
-                await self.fetch_initial_states()
                 try:
                     await self.fetch_time_zone()
                 except Exception as exc:
                     logger.warning("Could not read HA time zone (%s); using system local time", exc)
                 async with websockets.connect(self.ws_url()) as ws:
                     await self._ws_auth(ws)
+                    # Listen first, then ask how everything is: the other way round, what changes in between is lost.
                     await ws.send(json.dumps({"id": 1, "type": "auth/current_user"}))
                     await ws.send(json.dumps({"id": 2, "type": "subscribe_events", "event_type": "state_changed"}))
+                    early = []
+                    while not early or early[-1].get("id") != 2:
+                        early.append(json.loads(await ws.recv()))
+                    await self.fetch_initial_states()
+                    await ws.send(json.dumps({"id": 3, "type": "ping"}))  # what comes before the answer may be older than that
+                    catching_up = True
                     self.connected = True
                     missed, self._missed = self._missed, []
                     for change in missed:  # someone used a light while we weren't listening: that still counts
                         self._handle_state_event(change)
                     while not self._stop:
-                        msg = json.loads(await ws.recv())
-                        if msg.get("id") == 1 and msg.get("type") == "result":
+                        msg = early.pop(0) if early else json.loads(await ws.recv())
+                        if msg.get("type") == "pong":
+                            catching_up = False
+                        elif msg.get("id") == 1 and msg.get("type") == "result":
                             self.own_user_id = (msg.get("result") or {}).get("id")
                             logger.info("Lantern acts as Home Assistant user %s", self.own_user_id)
                         elif msg.get("type") == "event":
-                            self._handle_state_event(msg.get("event", {}).get("data", {}))
+                            data = msg.get("event", {}).get("data", {})
+                            if not (catching_up and self._known(data)):
+                                self._handle_state_event(data)
             except Exception as exc:
                 self.connected = False
                 logger.warning("HA WebSocket disconnected (%s); retrying in %ss", exc, RECONNECT_SECONDS)
                 await asyncio.sleep(RECONNECT_SECONDS)
+
+    def _known(self, data: dict[str, Any]) -> bool:
+        """Already part of what we were told when we asked how everything is."""
+        new, have = data.get("new_state"), self.states.get(data.get("entity_id") or "")
+        try:
+            return bool(new and have) and (datetime.fromisoformat(new["last_updated"]) <= datetime.fromisoformat(have["last_updated"]))
+        except (KeyError, TypeError, ValueError):
+            return False
 
     def _handle_state_event(self, data: dict[str, Any]) -> None:
         entity_id = data.get("entity_id")
@@ -362,8 +380,14 @@ class HABridge:
             return True
         return not fading and _colour_moved(was, payload)
 
+    def forget(self, entities: Iterable[str]) -> None:
+        """Say it again, whatever was said before: someone just asked for it."""
+        for e in entities:
+            for kept in (self._last_sent, self._fading_until, self._not_before):
+                kept.pop(e, None)
+
     async def _command(self, entity_id: str, service: str, payload: dict[str, Any]) -> None:
-        if await self._call_service("light", service, payload):
+        if await self.call("light", service, payload):
             self._not_before.pop(entity_id, None)
         else:  # it never got there, so it isn't done: try again shortly
             self._last_sent.pop(entity_id, None)
@@ -376,9 +400,9 @@ class HABridge:
         payload: dict[str, Any] = {"name": name, "message": message}
         if entity_id:
             payload["entity_id"] = entity_id
-        await self._call_service("logbook", "log", payload)
+        await self.call("logbook", "log", payload)
 
-    async def _call_service(self, domain: str, service: str, payload: dict[str, Any]) -> bool:
+    async def call(self, domain: str, service: str, payload: dict[str, Any]) -> bool:
         try:
             resp = await self._client().post(
                 f"{self.ha_url}/api/services/{domain}/{service}", headers=self._headers(), json=payload, timeout=8.0)

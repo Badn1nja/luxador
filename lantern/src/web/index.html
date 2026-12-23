@@ -61,6 +61,8 @@
     .btn.mini { min-height: 32px; padding: 3px 10px; font-size: .8rem; }
     .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
     .seg .btn { border: 0; border-radius: 0; background: var(--panel); color: var(--muted); }
+    .seg.wide { display: flex; margin: 12px 0 2px; } .seg.wide .btn { flex: 1 1 auto; padding-inline: 6px; }
+    .item.plain { border-top: 0; }
     .seg .btn[aria-pressed=true] { background: var(--blue-btn); color: #fff; }
     input, select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 40px; font: inherit; font-size: .9rem; max-width: 100%; }
     select { text-overflow: ellipsis; }
@@ -441,33 +443,45 @@
       $("status").innerHTML = `<span class="dot" style="--c:var(${d.ha_connected ? "--ok" : "--bad"})">${d.ha_connected ? "Connected" : "Not connected"}</span><span class="dot" style="--c:var(${d.dry_run ? "--warn" : "--ok"})">${d.dry_run ? "Dry run: lights untouched" : "Setting the lights"}</span>`;
       if (!quiet || !$("rooms")) {
         paint($("page"), `${d.ha_connected ? "" : `<div class="note warn"><b>Not connected to Home Assistant</b><p class="sub">So there's nothing live to show. Lantern keeps trying by itself.</p></div>`}
-          <div class="two" id="rooms"></div><div id="fights"></div>
+          <div id="all"></div><div class="two" id="rooms"></div><div id="fights"></div>
           ${d.rooms.length ? card("What changed, and why", "Every change to your lights, whoever made it.", `<div id="log" class="sub">Loading…</div>`) : ""}
           ${card(d.rooms.length ? "Add another room" : "Add your first room", "Pick an area from Home Assistant. You choose its lights and sensors before anything is saved.", `<div id="addForm"></div><div id="areas" class="sub">Reading your areas…</div>`)}`);
         areas(live);
       }
       paint($("rooms"), d.rooms.map(r => homeRoom(r, d)).join(""));
       $("rooms").hidden = !d.rooms.length;
+      const alone = d.rooms.filter(r => r.said?.mode === "alone"), rest = d.rooms.length - alone.length;
+      $("all").hidden = !(d.ha_connected && d.rooms.length > 1 && rest);
+      paint($("all"), $("all").hidden ? "" : card("", "", `<div class="item wrap plain"><div><b>${alone.length ? `The ${many(rest, "room")} Lantern runs` : "Every room"}</b><small>A room that's empty comes on again when someone walks in.</small></div>
+        <div class="acts">${btn("All off", "sayAll", { mode: "off" })}${btn("All automatic", "sayAll", { mode: "auto" }, "", d.rooms.some(r => r.said && r.said.mode !== "alone") ? "" : "disabled")}</div></div>`));
       if (d.rooms.length) homeLog(live, d.rooms);
-      for (const r of d.rooms) homeStrip(r.room, live);
+      for (const r of d.rooms) homeStrip(r.room, live, r.said?.mode === "alone");
     }
     setInterval(() => {  // live, but never redrawn under someone who's in the middle of something
       if (V.page === "home" && !document.hidden && !document.querySelector("dialog, #addForm > *") && !$("page").querySelector("input:focus, button:disabled")) refresh();
     }, 15000);
 
+    const SAID = [["auto", "Automatic"], ["on", "On"], ["off", "Off"], ["alone", "Leave alone"]];
+    function homeSaid(q, me) {
+      if (q.mode === "alone") return ["Left alone", "Lantern doesn't touch these lights until you change it.", ""];
+      const keep = q.until === "changed", on = q.mode === "on";
+      return [on ? "On" : "Off", `${on ? "Every light, as bright as this time of day allows" : "Every light, even with someone in"}, until ${keep ? "you change it" : on ? "the room empties, or for six hours at most" : "the room empties"}.`,
+        keep ? "" : btn(on ? "Keep it on" : "Keep it off", "say", { ...me, mode: q.mode, until: "changed" }, "mini")];
+    }
     function homeRoom(r, d) {
-      const s = r.state, a = s.active, held = a && !["trigger", "recognised"].includes(a.source), like = s.looks_like, me = { room: r.room };
+      const q = r.said, s = r.state, a = s.active, held = a && !["trigger", "recognised"].includes(a.source), like = s.looks_like, me = { room: r.room };
       const change = btn(HOME.pick === r.room ? "Close" : "Change", "pickState", me, "mini");
-      const now = a ? [esc(a.name), esc(nice(a.why)) + (held ? ", until the room empties" : ""), change + (held ? btn("Let go", "hold", me, "mini") : "")]
+      const now = q ? homeSaid(q, me) : a ? [esc(a.name), esc(nice(a.why)) + (held ? ", until the room empties" : ""), change + (held ? btn("Let go", "hold", me, "mini") : "")]
         : like ? [`Looks like: ${esc(like.name)}`, like.use ? "It sets the lights once that has held for two minutes." : "The lights still follow the curve.", (like.use ? "" : btn("Use it", "useState", { ...me, ref: { id: like.id, key: like.key } }, "mini")) + change]
         : [r.occupied ? "Following the curve" : "Nobody in", r.occupied ? (s.options.length ? "This moment isn't like any of the room's states." : s.days < 3 ? "States show up after about three days of history." : "") : "The lights are off when the room is empty.", s.options.length || r.occupied ? change : ""];
-      const facts = [[nice(r.light.word) || "–", r.light.lux != null ? FMT.lux(r.light.lux) : "going by the sun"], ...(r.on_now == null ? [] : [[`${r.on_now} of ${r.total_roles}`, "lights on"]]), [r.level ? FMT.pct(r.level) : "Off", d.dry_run ? "Lantern would set" : "Lantern sets"]];
+      const facts = [[nice(r.light.word) || "–", r.light.lux != null ? FMT.lux(r.light.lux) : "going by the sun"], ...(r.on_now == null ? [] : [[`${r.on_now} of ${r.total_roles}`, "lights on"]]), ...(q?.mode === "alone" ? [] : [[r.level ? FMT.pct(r.level) : "Off", d.dry_run ? "Lantern would set" : "Lantern sets"]])];
       return card(esc(r.friendly_name), "", `${d.ha_connected ? `<div class="facts">${facts.map(([b, l]) => `<div><b>${esc(b)}</b><small>${esc(l)}</small></div>`).join("")}</div>` : ""}
         <div data-strip="${esc(r.room)}" style="min-height:40px"></div>
         ${(r.warnings || []).length ? `<div class="note warn">${r.warnings.map(w => `<p class="sub">${esc(w)}.</p>`).join("")}</div>` : ""}
-        ${d.ha_connected ? `<div class="item wrap"><div><b>${now[0]}</b><small>${now[1]}</small></div><div class="acts">${now[2]}</div></div>` : ""}
-        ${HOME.pick === r.room ? `<div class="note"><b>Hold one until the room empties</b><div class="acts">${s.options.map(o => btn(esc(o.name), "hold", { ...me, ref: { id: o.id, key: o.key } }, a?.id && a.id === o.id ? "go" : "")).join("")}${btn("Just the curve", "hold", { ...me, ref: { id: "normal" } }, a?.id === "normal" ? "go" : "")}</div>${s.options.length ? "" : `<p class="sub">There are no states to choose from yet. They appear by themselves once the room has some history.</p>`}</div>` : ""}
-        ${homeAsks(r, s, me)}`, d.ha_connected ? `<span class="chip ${r.occupied ? "on" : ""}">${r.occupied ? "Someone in" : "Empty"}</span>` : "");
+        ${d.ha_connected ? `<div class="seg wide" role="group" aria-label="${esc(r.friendly_name)}: all its lights">${SAID.map(([k, l]) => btn(l, "say", { ...me, mode: k }, "", `aria-pressed="${(q?.mode || "auto") === k}"`)).join("")}</div>
+        <div class="item wrap plain"><div><b>${now[0]}</b><small>${now[1]}</small></div><div class="acts">${now[2]}</div></div>` : ""}
+        ${HOME.pick === r.room && !q ? `<div class="note"><b>Hold one until the room empties</b><div class="acts">${s.options.map(o => btn(esc(o.name), "hold", { ...me, ref: { id: o.id, key: o.key } }, a?.id && a.id === o.id ? "go" : "")).join("")}${btn("Just the curve", "hold", { ...me, ref: { id: "normal" } }, a?.id === "normal" ? "go" : "")}</div>${s.options.length ? "" : `<p class="sub">There are no states to choose from yet. They appear by themselves once the room has some history.</p>`}</div>` : ""}
+        ${q ? "" : homeAsks(r, s, me)}`, d.ha_connected ? `<span class="chip ${r.occupied ? "on" : ""}">${r.occupied ? "Someone in" : "Empty"}</span>` : "");
     }
     function homeAsks(r, s, me) {
       const g = s.question, out = [];
@@ -488,6 +502,9 @@
         <div class="acts">${btn("Use it", "shape", { ...me, body: { learned: true } }, "go")}${btn("No thanks", "shape", { ...me, body: { dismiss: true } })}</div></div>`);
       return out.join("");
     }
+    const DRY = () => $("status").textContent.includes("Dry run") ? " Dry run is on, so the lights themselves don't change." : "";
+    DO.say = async (d) => { await api(`rooms/${d.room}/switch`, { mode: d.mode, until: d.until || null }); HOME.pick = null; say(({ auto: "Automatic again.", on: "On.", off: "Off.", alone: "Lantern leaves it alone from now on." })[d.mode] + (d.mode === "alone" ? "" : DRY())); await refresh(); };
+    DO.sayAll = async (d) => { const x = await api("house/switch", { mode: d.mode }); say((d.mode === "off" ? "All off." : "All automatic again.") + (x.left_alone.length ? ` ${x.left_alone.map(id => V.rooms.find(r => r.room === id)?.friendly_name || nice(id)).join(" and ")} ${x.left_alone.length > 1 ? "are" : "is"} left alone.` : "") + DRY()); await refresh(); };
     DO.pickState = (d) => { HOME.pick = HOME.pick === d.room ? null : d.room; return refresh(); };
     DO.hold = async (d) => { await api(`rooms/${d.room}/state/now`, d.ref ? JSON.parse(d.ref) : {}); HOME.pick = null; say(d.ref ? "Holding it until the room empties." : "Let go."); await refresh(); };
     DO.useState = async (d) => { await api(`rooms/${d.room}/states`, { ...JSON.parse(d.ref), use: true }); say("From now on it sets the lights whenever the room looks like this."); await refresh(); };
@@ -496,8 +513,8 @@
     DO.suggest = async (d) => { await api(`rooms/${d.room}/suggestions/${d.id}`, { accept: !!d.yes, light: d.light || null }); await refresh(); };
     DO.shape = async (d) => { await api(`rooms/${d.room}/day`, JSON.parse(d.body)); HOME.strips = {}; say("Saved."); await refresh(); };
 
-    async function homeStrip(id, live) {
-      const c = HOME.strips[id] ||= {}, box = () => document.querySelector(`[data-strip="${id}"]`);
+    async function homeStrip(id, live, alone) {
+      const c = HOME.strips[id + (alone ? " alone" : "")] ||= {}, box = () => document.querySelector(`[data-strip="${id}"]`);
       if (c.make) paint(box(), c.make());
       if (c.at > Date.now() - 300000) return;
       c.at = Date.now();
@@ -505,9 +522,9 @@
       if (!d) return;
       const day = d.days[0], now = new Date(), min = now.getHours() * 60 + now.getMinutes(), from = Math.floor(min / d.step);
       const inside = (i) => t?.ready ? t.inside[Math.floor(i * d.step / t.step)] : null, out = (i) => inside(i) != null && inside(i) < .5, next = t?.ready && t.coming[0];
-      const vals = day.plan.map((p, i) => i < from ? day.actual[i] : out(i) ? 0 : p);
-      c.make = () => strips({ rows: [{ vals }], step: d.step, high: 18, now: min, from, label: `Light through today: recorded so far, then ${t?.ready ? "expected" : "planned"}`, tip: (i) => i < from ? [[vals[i] == null ? "nothing recorded" : FMT.pct(vals[i]), "brightest light"]] : [[FMT.pct(day.plan[i] || 0), "planned, if someone's in"], ...(inside(i) == null ? [] : [[FMT.pct(inside(i) * 100), "chance someone's in and up"]])] })
-        + `<p class="sub">Today so far, then what's ${t?.ready ? "likely" : "planned"}${next ? `. Next: ${esc(next.name)}, ${soon(next)} (${FMT.pct(next.chance * 100)} likely)` : ""}</p>`;
+      const vals = day.plan.map((p, i) => i < from ? day.actual[i] : alone ? null : out(i) ? 0 : p);
+      c.make = () => strips({ rows: [{ vals }], step: d.step, high: 18, now: min, from, label: `Light through today: recorded so far${alone ? "" : `, then ${t?.ready ? "expected" : "planned"}`}`, tip: (i) => i < from || alone ? [[vals[i] == null ? "nothing recorded" : FMT.pct(vals[i]), "brightest light"]] : [[FMT.pct(day.plan[i] || 0), "planned, if someone's in"], ...(inside(i) == null ? [] : [[FMT.pct(inside(i) * 100), "chance someone's in and up"]])] })
+        + (alone ? `<p class="sub">Today so far. Lantern plans nothing here.</p>` : `<p class="sub">Today so far, then what's ${t?.ready ? "likely" : "planned"}${next ? `. Next: ${esc(next.name)}, ${soon(next)} (${FMT.pct(next.chance * 100)} likely)` : ""}</p>`);
       if (live()) paint(box(), c.make());
     }
 
@@ -903,7 +920,7 @@
     ON.tuIdle = async (v, d) => { await api(`house/rooms/${V.room}/zones/${d.zone}`, { idle_pct: v }, "PATCH"); say("Saved."); await refresh(); };
 
     // ---- why, right now
-    const STAGES = { presence: "Who's in", darkness: "How dark it is", curve: "The curve", light: "This light", intention: "The state", layers: "Extras", manual: "Changed by hand", clamp: "Limits", pins: "Fixed level", output: "Result" };
+    const STAGES = { presence: "Who's in", area: "The whole room", darkness: "How dark it is", curve: "The curve", light: "This light", intention: "The state", layers: "Extras", manual: "Changed by hand", clamp: "Limits", pins: "Fixed level", output: "Result" };
     function tuNow(st) {
       const i = st?.inputs, roles = Object.values(st?.evaluation?.roles || {});
       return `<h2>Why, right now</h2><p class="sub">${i ? `${i.occupied ? "Someone's in" : "Nobody's in"}, ${i.lux_source === "unavailable" ? "going by the sun" : `the sensor reads ${FMT.lux(i.ambient_lux)}`}. Open a light to see how its level was worked out.` : ""}</p>
@@ -977,9 +994,12 @@
     const house = async (path, body, method, msg = "Saved.") => { await api(`house/rooms/${V.room}${path}`, body, method); ENT = null; HOME.strips = {}; await loadRooms(); say(msg); await refresh(); };
     const zonesOf = (raw) => Object.entries(raw.presence?.zones || {});
 
+    DO.suControl = async (d) => { await api(`house/rooms/${V.room}/control`, { on: !!d.on }); say(d.on ? "Added to Home Assistant." : "Taken out."); await refresh(); };
     function suRoom(raw) {
+      const ctl = SETUP.struct.controls?.[V.room];
       return `${card("This room", "", field("Name", (id) => `<input id="${id}" maxlength="40" value="${esc(raw.friendly_name || "")}"${hook({ on: "suPatch", data: { key: "friendly_name" } })}>`))}
         ${card("Spots in the room", "A spot is a part of the room, such as the sofa or a desk. Give it its own sensor and its lights can follow just that spot.", `<div>${zonesOf(raw).map(([z, x]) => `<div class="item"><div><b>${esc(nice(z))}</b><small>${many((x.presence || []).length, "sensor")} · ${many((x.lights || []).length, "light")}</small></div>${btn("Delete", "suZoneDel", { zone: z }, "bad mini")}</div>`).join("")}</div><div class="acts">${btn("Add a spot", "suZoneAdd")}</div>`)}
+        ${card("On and off from Home Assistant", ctl ? `Use <code>${esc(ctl)}</code> on your dashboards, in automations or by voice. It's the same switch as on Home: Automatic, On, Off or Leave alone.` : "Adds a dropdown to Home Assistant with the same choices as on Home: Automatic, On, Off or Leave alone. Then your dashboards, automations and voice can switch the whole room.", `<div class="acts">${ctl ? btn("Take it out", "suControl", { on: "" }, "bad") : btn("Add it", "suControl", { on: 1 })}</div>`)}
         ${card("Remove this room", "Lantern lets go of its lights, exactly as they are. Its history and settings are kept in case you add it back.", `<div class="acts">${btn(`Remove ${esc(raw.friendly_name || V.room)}`, "suRemove", { name: raw.friendly_name || V.room }, "bad")}</div>`)}`;
     }
     ON.suPatch = async (v, d) => { await house("", { [d.key]: d.key === "clear_delay_seconds" ? Math.round(v * 60) : v }, "PATCH"); if (d.key === "friendly_name") await go("setup"); };

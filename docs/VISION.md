@@ -112,6 +112,11 @@ A state joins what used to be two things: patterns Lantern learned and intention
 3. **Act** *(built, v0.20.3)*: Home offers to let a state set the lights once it has proved itself: right at least four
    times out of five, on at least six days, each judged by the other days (`found.py`, `kept_to`).
 
+## Switching rooms (built, v0.30.0)
+
+What Magic Areas does with a light group, a presence hold and a "light control" switch per area is one switch here: automatic,
+on, off or leave alone (STANDARD §7). It's on Home and, if you want, in Home Assistant. Next: the same for spots in a room.
+
 ## Charts (built)
 
 Day, week and year on one page (`charts.py`), all drawn the same way: time by light level, in one blue. "Planned" is the

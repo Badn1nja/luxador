@@ -6,11 +6,11 @@ import asyncio
 import json
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import median
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 import yaml
@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from .datalab import RANGES, DataLab
+from .places import Controls, Mode, Places, Until
 from .resolver import standard_darkness
 from .seasonal import sun_elevation
 from .standard import (
@@ -126,6 +127,8 @@ def _load_settings() -> dict[str, Any]:
 def plain_why(breakdown: dict[str, Any]) -> str:
     """One short line for the log: what decided a light's level, from the engine's own steps."""
     steps = {t["stage"]: t for t in breakdown.get("trace") or []}
+    if "area" in steps:
+        return ", ".join(steps[s]["note"] for s in ("area", "manual") if s in steps)
     if "darkness" not in steps:
         return breakdown["rule_matched"]
     dark = steps["darkness"]["out"] or 0
@@ -149,6 +152,10 @@ class EngineRuntime:
             logger.info("Migrated into the database: %s", item)
         self._fold_zone_overrides()
         self.intentions = IntentionEngine(self.echo)
+        self.places = Places(self.echo)  # areas someone switched on, off, or told Lantern to leave alone
+        self._at_once: set[str] = set()  # areas someone is waiting for
+        self.wake = asyncio.Event()  # look now, not at the next tick
+        self._ticking = asyncio.Lock()
         m = self.echo.load_model("_house", "left_alone")
         self.left_alone: set[str] = set(json.loads(m[1]) if m else [])  # groups of lights that are here already
         self.schemas, self.rooms, self.structure_errors = self.structure.bundle(self.left_alone)
@@ -168,8 +175,9 @@ class EngineRuntime:
             ha_token=self.settings["ha_token"],
             dry_run=self.settings["dry_run"],
             on_external_light_change=self._handle_external_light_change,
-            on_state_change=lambda e, st: self.datalab.capture(e, st),
+            on_state_change=self._state_seen,
         )
+        self.controls = Controls(self)
         self.datalab = DataLab(self.echo, self.rooms, self.settings, self.bridge)
         self.last_active_at: dict[str, datetime] = {}
         self._live_state_cache: dict[str, dict[str, Any] | None] = {}
@@ -186,6 +194,26 @@ class EngineRuntime:
         # Tests and development can still post inputs to /api/rooms/{room}/inputs.
         for rname, rcfg in self.rooms.items():
             self.sim_overrides[rname] = RoomInputs(occupied=False, ambient_lux=0.0, zones={z: False for z in rcfg.presence.zones})
+
+    def _state_seen(self, entity: str, state: dict[str, Any]) -> None:
+        if entity in self.controls.entities():
+            self.wake.set()
+        self.datalab.capture(entity, state)
+
+    def say(self, area: str, mode: str, until: str | None = None, by: str = "you") -> None:
+        """Someone switches a whole area on, off, back to automatic, or tells Lantern to leave it alone."""
+        was = self.places.mode(area)
+        if self.live or not self.bridge.configured:
+            self.update_presence(area, datetime.now())  # someone may have walked in just now
+        # out of touch: go by who was there last, and do it once we're back
+        now = self.places.say(area, mode, until, area in self.presence_snap and self.presence_snap[area].occupied)
+        if mode != was or until != "changed":  # "keep it that way" is only about how long
+            self.punches.pop(area, None)  # the newest word counts
+            self.bridge.forget(e for ents in self.rooms[area].bulbs.values() for e in ents)
+            self._at_once.add(area)
+        self.echo.log_causal_event(area, "(area)", 0, 0, by, {
+            "on": "Switched on", "off": "Switched off", "alone": "Left alone from now on", "auto": "Automatic again"}[mode]
+            + ("" if not now or mode == "alone" else ", until someone changes it" if now.until == "changed" else ", until the room empties"))
 
     def _handle_external_light_change(
         self, entity_id: str, old_bri: int, new_bri: int, kind: str, actor: str, ctx_id: str = ""
@@ -205,6 +233,10 @@ class EngineRuntime:
                 self.echo.record_foreign_write(entity_id, kind, actor, old_bri, new_bri, room=rname, context_id=ctx_id)
                 if kind in ("user", "integration"):
                     self._record_correction(rname, role, entity_id, kind, actor, old_bri, new_bri)
+                if self.evaluate_room(rname, now=now)["evaluation"]["roles"][role]["hands_off"]:
+                    self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, "Lantern leaves this light alone",
+                                                entity_id=entity_id, ts=now)
+                    continue
                 expected = self.last_applied_bri.get((rname, role), 0)
                 delta = float(new_bri - expected)
                 if kind in ("automation", "adaptive_lighting") or self.bridge.dry_run:
@@ -213,7 +245,8 @@ class EngineRuntime:
                     self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, why,
                                                 entity_id=entity_id, ts=now)
                     continue
-                if abs(delta) >= 3 and self.current_inputs(rname).occupied:  # in an empty room it just stays as they left it
+                if abs(delta) >= 3 and (self.places.mode(rname) == "on" or self.current_inputs(rname).occupied):
+                    # in an empty room it just stays as they left it
                     self.by_hand(rname, role, new_bri, actor=actor, now=now)
 
     def _record_correction(self, room: str, role: str, entity_id: str, kind: str, actor: str, old: int, new: int) -> None:
@@ -597,6 +630,7 @@ class EngineRuntime:
             house=self.house_model(),
             pins=self.current_pins(room_name),
             intention=self.intentions.active(room_name),
+            said=self.places.for_lights(room_name),
         )
         return {
             "evaluation": ev.model_dump(mode="json"),
@@ -681,20 +715,31 @@ class EngineRuntime:
                 logger.exception("Could not work out the history of %s: %s", room, exc)
 
     async def tick_once(self) -> None:
+        async with self._ticking:  # one at a time: an "off" must never be overtaken by the "on" from just before it
+            await self._tick()
+
+    async def _tick(self) -> None:
         if self.bridge.configured and not self.live:
             return  # out of touch isn't the same as nobody in: leave everything exactly as it is
         if self.live:
             self.check_groups()
+            await self.controls.step()
         now = datetime.now()
         for rname in list(self.rooms):
             self.update_presence(rname, now)
             self.step_darkness(rname, now)
-            self.step_overlay_weights(rname, self.current_inputs(rname), now)
+            here = self.current_inputs(rname)
+            self.step_overlay_weights(rname, here, now)
+            ended = self.places.step(rname, here.occupied)
+            if ended:
+                self.echo.log_causal_event(rname, "(area)", 0, 0, "flint", f"Automatic again: {ended}")
             eased = self.step_intention(rname)
+            at_once = rname in self._at_once
+            self._at_once.discard(rname)
             data = self.evaluate_room(rname, now=now)
             ev = data["evaluation"]
             inputs = data["inputs"]
-            if not inputs["occupied"]:  # off by hand was for this visit
+            if not inputs["occupied"] and self.places.mode(rname) != "on":  # off by hand was for this visit
                 for role in [r for r, p in self.punches.get(rname, {}).items() if p.off]:
                     del self.punches[rname][role]
 
@@ -708,6 +753,9 @@ class EngineRuntime:
                 self._track_activity(rname, inputs, ev, now)
             moves: list[RoleEvaluation] = []
             for role, r_dict in ev["roles"].items():
+                if r_dict["hands_off"]:
+                    self.last_applied_bri.pop((rname, role), None)
+                    continue
                 prev_bri = self.last_applied_bri.get((rname, role))
                 new_bri = r_dict["brightness_pct"]
                 # Log real moves only: on/off, or a change of 2 %+ (target_lux jitter would flood the audit log)
@@ -727,9 +775,13 @@ class EngineRuntime:
                 rev_obj.transition_s = self.soft_start_seconds(rname, role, prev_bri, new_bri, now)
                 if eased and prev_bri and new_bri:  # a trigger started or ended: drift there, don't jump
                     rev_obj.transition_s = max(rev_obj.transition_s, 20)
+                if at_once:
+                    rev_obj.transition_s = SOFT_START_SECONDS["fast"]
                 moves.append(rev_obj)
             sent = await asyncio.gather(*(self.bridge.apply_role(m) for m in moves))
             self.last_commands[rname] = [c for cmds in sent for c in cmds]
+        if self.live:
+            await self.controls.step()  # an area that let go by itself: the dropdown says so too
 
 
 runtime: EngineRuntime | None = None
@@ -742,7 +794,9 @@ async def _background_loop() -> None:
             await runtime.tick_once()
         except Exception as exc:
             logger.exception("Engine tick error: %s", exc)
-        await asyncio.sleep(runtime.settings["tick_seconds"])
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(runtime.wake.wait(), runtime.settings["tick_seconds"])
+        runtime.wake.clear()
 
 
 async def _hourly_loop() -> None:
@@ -776,6 +830,19 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Lantern", version="0.1.0", lifespan=lifespan)
+
+
+class SwitchBody(BaseModel):
+    mode: Mode
+    until: Until | None = None
+
+
+class HouseSwitchBody(BaseModel):
+    mode: Literal["auto", "off"]
+
+
+class ControlBody(BaseModel):
+    on: bool
 
 
 class PunchRequest(BaseModel):
@@ -852,6 +919,7 @@ def get_overview() -> dict[str, Any]:
                           for ents in runtime.rooms[rname].bulbs.values()) if runtime.live else None,
             "state": runtime.states.now(rname),
             "shape": runtime.shape.offer(rname),
+            "said": said.model_dump(mode="json") if (said := runtime.places.said.get(rname)) else None,
         })
     return {
         "rooms": room_cards,
@@ -883,6 +951,45 @@ async def get_room_state(room_name: str, time_override: str | None = None) -> di
         h, m = time_override.split(":", 1)
         now = now.replace(hour=int(h), minute=int(m), second=0)
     return runtime.evaluate_room(room_name, now=now)
+
+
+@app.post("/api/rooms/{room_name}/switch")
+async def room_switch(room_name: str, body: SwitchBody) -> dict[str, Any]:
+    """Switch a whole area on or off, back to automatic, or have Lantern leave it alone."""
+    _room_or_404(room_name)
+    runtime.say(room_name, body.mode, body.until)
+    await runtime.tick_once()
+    said = runtime.places.said.get(room_name)
+    return {"said": said.model_dump(mode="json") if said else None}
+
+
+@app.post("/api/house/switch")
+async def house_switch(body: HouseSwitchBody) -> dict[str, Any]:
+    """Every area at once. Off is for who's in now: a room that's empty comes on again when someone walks in.
+    Areas that are left alone stay that way."""
+    rooms = [r for r in runtime.rooms if runtime.places.mode(r) != "alone"]
+    for r in rooms:
+        if body.mode == "off" or runtime.places.mode(r) != "auto":
+            runtime.say(r, body.mode, "empty")
+    await runtime.tick_once()
+    return {"rooms": rooms, "left_alone": [r for r in runtime.rooms if r not in rooms]}
+
+
+@app.post("/api/house/rooms/{room_name}/control")
+async def house_control(room_name: str, body: ControlBody) -> dict[str, Any]:
+    """Add or remove the area's switch in Home Assistant."""
+    _room_or_404(room_name)
+    if not runtime.bridge.connected:
+        raise HTTPException(400, "Home Assistant not connected")
+    try:
+        if body.on:
+            await runtime.controls.add(room_name, runtime.rooms[room_name].friendly_name or room_name)
+        else:
+            await runtime.controls.remove(room_name)
+    except Exception as exc:
+        logger.warning("Home Assistant control for %s: %s", room_name, exc)
+        raise HTTPException(502, "Home Assistant didn't accept that. Its log may say why.")
+    return await house_structure()
 
 
 @app.post("/api/rooms/{room_name}/inputs")
@@ -1062,6 +1169,8 @@ def get_readings(room_name: str) -> dict[str, Any]:
 @app.get("/api/rooms/{room_name}/contested")
 async def get_contested(room_name: str, hours: float = 24.0) -> dict[str, Any]:
     assert runtime is not None
+    if runtime.places.mode(room_name) == "alone":
+        return {"lights": []}  # nobody to fight with
     return {"lights": runtime.echo.contested_lights(room_name, hours=hours)}
 
 
@@ -1537,6 +1646,7 @@ async def house_structure() -> dict[str, Any]:
     """Every room as stored: light groups, zones, sensors. The database is the source of truth."""
     assert runtime is not None
     return {"rooms": runtime.structure.rooms_raw(), "errors": runtime.structure_errors, "left_alone": runtime.groups_here(),
+            "controls": {a: c["entity"] for a, c in runtime.controls.made.items()},
             "migrated": runtime.echo.get_structure("meta").get("migrated", {}).get("items", [])}
 
 
@@ -1587,7 +1697,12 @@ async def house_room_update(room_name: str, req: RoomUpdate) -> dict[str, Any]:
 @app.delete("/api/house/rooms/{room_name}")
 async def house_room_remove(room_name: str) -> dict[str, Any]:
     """Flint lets go of the room's lights (hands-off, not turned off). History and settings are kept."""
-    return _structure_change(runtime.structure.remove_room, room_name)
+    out = _structure_change(runtime.structure.remove_room, room_name)
+    runtime.places.forget(room_name)
+    if runtime.bridge.connected:
+        with suppress(Exception):  # the room is gone either way
+            await runtime.controls.remove(room_name)
+    return out
 
 
 @app.post("/api/house/rooms/{room_name}/zones")

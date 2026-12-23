@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.30.0
+
+**Turn whole rooms on and off.** Every room on Home now has one switch with four choices:
+
+- **Automatic**: Lantern follows who's in and how dark it is, as before.
+- **On**: every light, as bright as this time of day allows, even if no sensor sees you. Until the room empties, or for six
+  hours at most.
+- **Off**: every light, even with someone in. Until the room empties. In a room that's empty already, until you change it.
+- **Leave alone**: Lantern doesn't touch the room's lights at all. Handy for trying it out on one room at a time.
+
+"Keep it on" and "Keep it off" make it last until you change it. A lamp you change by hand still wins.
+
+- **All off** and **All automatic** do every room at once. A room that's empty comes on again when someone walks in, and
+  rooms you leave alone stay that way.
+- **The same switch in Home Assistant.** Setup › Room can add it as a dropdown, for dashboards, automations and voice. Both
+  sides stay in step, also after a restart.
+- Fixed: something that changed in the moment Lantern was connecting to Home Assistant could be missed.
+- A light that's set to be left alone no longer shows up in the log as switched off.
+
 ## 0.20.3
 
 The first version tried with dry run off, in a pretend house with its own room, sensors and lights. That turned up faults

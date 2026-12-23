@@ -237,11 +237,13 @@ def resolve_room(
     house: HouseModel | None = None,
     pins: dict[str, dict[str, Any]] | None = None,
     intention: dict[str, Any] | None = None,
+    said: dict[str, tuple[str, str]] | None = None,
 ) -> RoomEvaluation:
     """Resolve desired target & causal breakdown for every role in a room.
 
     overlay_weights: name -> 0..1 blend weight maintained by the runtime (eases overlays in/out over
     `blend_minutes`). If omitted, overlays whose condition is true apply at full weight.
+    said: what someone said about the area as a whole, or one spot in it (places.py).
     """
     punches = punches or {}
 
@@ -297,8 +299,9 @@ def resolve_room(
         zname, zone = (house.owner(room_cfg.room, role) if standard else (None, None))
         ls = (room_model.lights.get(role) or LightSettings()) if standard else None
         pin = pins.get(role)
-        if standard and (not ls.enabled or (pin and pin.get("mode") == "ignore")):
-            why = "switched off for Lantern in its settings" if not ls.enabled else "left alone in this pattern"
+        word, word_why = (said or {}).get(zname) or (said or {}).get("") or (None, "")  # the nearest place has the say
+        if word == "alone" or (standard and (not ls.enabled or (pin and pin.get("mode") == "ignore"))):
+            why = word_why if word == "alone" else "switched off for Lantern in its settings" if not ls.enabled else "left alone in this pattern"
             roles_out[role] = RoleEvaluation(
                 role=role, entities=entities, on=False, brightness_pct=0, hands_off=True, zone=zname,
                 color=ColorOutput(mode="keep", stage="hands_off"),
@@ -308,7 +311,7 @@ def resolve_room(
             )
             continue
 
-        if not inputs.occupied and not (standard and pin and pin.get("mode") == "pinned"):
+        if not inputs.occupied and word != "on" and not (standard and pin and pin.get("mode") == "pinned" and not word):
             roles_out[role] = RoleEvaluation(
                 role=role,
                 entities=entities,
@@ -338,15 +341,19 @@ def resolve_room(
         gain = room_cfg.bulb_lux_gain.get(role, 40.0)
         if standard:
             curve = house.curve
-            zone_here = zone.mode == "join" or bool(inputs.zones.get(zname, False))
+            zone_here = word == "on" or zone.mode == "join" or bool(inputs.zones.get(zname, False))
             trace.append({"stage": "presence", "out": None,
-                          "note": "someone's in" + ("" if zone_here else f", but not at {zname.replace('_', ' ')}")})
+                          "note": ("someone's in" if inputs.occupied else "nobody's seen")
+                          + ("" if zone_here else f", but not at {zname.replace('_', ' ')}")})
+            if word:
+                trace.append({"stage": "area", "out": None, "note": word_why})
             trace.append({"stage": "darkness", "out": round(darkness, 2), "note": d_src})
-            lvl = level_at(darkness, minute, curve, room_model.rhythm)
+            lvl = 0.0 if word == "off" else level_at(1.0 if word == "on" else darkness, minute, curve, room_model.rhythm)
             note = f"at most {min(lid, brightest(minute, curve, room_model.rhythm)):.0f}% at this time of day"
             if lid < 100:
                 note += ", held down for the night" if lid <= curve.night_max_pct else ", easing towards or out of the night"
-            trace.append({"stage": "curve", "out": round(lvl, 1), "note": note})
+            if word != "off":
+                trace.append({"stage": "curve", "out": round(lvl, 1), "note": note})
             if not zone_here:
                 lvl = zone.idle_pct if lvl > 0 else 0.0
                 trace.append({"stage": "light", "out": round(lvl, 1), "note": "its level while nobody's right there"})
@@ -368,7 +375,7 @@ def resolve_room(
                     base_color = base_color.model_copy(update={"kelvin": k, "rgb": kelvin_to_rgb(k)})
             else:
                 base_color = ColorOutput(mode="keep", stage="light leaves colour alone")
-            matched_desc = "following the curve"
+            matched_desc = word_why or "following the curve"
         elif base_rule:
             base_pct = evaluate_brightness_spec(
                 base_rule.brightness,
@@ -387,8 +394,11 @@ def resolve_room(
             base_color = ColorOutput(mode="keep", stage="no_base_rule")
             matched_desc = "no base rule matched"
 
+        if word and not standard:
+            base_pct, matched_desc = (base_pct or 100.0) if word == "on" else 0.0, word_why
+
         # The intention leans on whatever the room needs right now: a share of it, never a level of its own
-        if intention and base_pct > 0:
+        if intention and base_pct > 0 and not word:
             note = None
             if role in intention["off"]:
                 base_pct, note = 0.0, f"{intention['name']}: this light stays off"
@@ -407,7 +417,7 @@ def resolve_room(
         working_pct = base_pct
         working_color = base_color
 
-        for ov in active_overlays:
+        for ov in [] if word else active_overlays:
             for ov_rule in ov.rules:
                 if ov_rule.role == role and _condition_matches(ov_rule.condition, effective_time, inputs):
                     new_pct = evaluate_brightness_spec(
@@ -486,7 +496,7 @@ def resolve_room(
                 trace.append({"stage": "manual", "out": 0, "note": "switched off by hand, until the room empties"})
             elif punch_residual:
                 trace.append({"stage": "manual", "out": final_pct, "note": f"changed by hand, {punch_residual:+.0f}% and wearing off"})
-            if pin and pin.get("mode") in ("pinned", "off"):
+            if pin and pin.get("mode") in ("pinned", "off") and not word:
                 final_pct = int(pin.get("brightness") or 0) if pin["mode"] == "pinned" else 0
                 if pin["mode"] == "pinned" and pin.get("kelvin"):
                     k = int(pin["kelvin"])

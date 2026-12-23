@@ -98,7 +98,8 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 3. **UI settings** (stored in Lantern's database)
 4. **Locks**: a locked setting can't be changed by 3, by a reset, or by any future auto-tuning, until unlocked.
 
-At run time, on top of the settings: the room's **state** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
+At run time, on top of the settings: the room's **switch** (§7), if it isn't on automatic, replaces everything up to changes by
+hand. Otherwise the room's **state** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
 out), then **changes by hand** (they wear off over the half-life; off lasts until the room empties), then **pins** from learned patterns
 (pinned / off / ignore for a light in a learned pattern; a moment unlike any pattern matches none).
 
@@ -109,6 +110,7 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 | # | Stage | Does |
 |---|---|---|
 | 1 | `presence` | room occupied? zone occupied (for `own` zones)? → needed / idle / off |
+| 1b | `area` | only when the room is switched (§7): on = as if fully dark, for every light; off = 0; alone = nothing is sent. States, layers and pins are skipped |
 | 2 | `darkness` | `d` from ambient lux (or the sun), smoothed so a passing cloud doesn't flick lights |
 | 3 | `curve` | general curve with the room's shape of the day → base level; night cap, eased in and out |
 | 4 | `light` | the light's curve mode, × scale, + offset |
@@ -126,11 +128,12 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 * Out of touch with Home Assistant, Lantern does nothing at all: not knowing isn't the same as nobody in.
 * A bulb is only ever set once: a Home Assistant group that shares bulbs with another light is left alone.
 
-* Nobody present (after the clear delay) → the light is off, unless pinned.
-* A light with `enabled: false`, or `ignore` pinned, is never sent a command.
+* Nobody present (after the clear delay) → the light is off, unless pinned or the room is switched on.
+* A light with `enabled: false`, or `ignore` pinned, or in a room that's left alone, is never sent a command.
 * Output never exceeds the light's `max_pct`, or the night cap during the night window (pins excepted).
 * Dry run sends nothing to Home Assistant.
-* An unchanged target is never re-sent.
+* An unchanged target is never re-sent, except when someone uses the room's switch.
+* The engine takes one look at a time, so an "off" is never overtaken by an earlier "on".
 
 ## 6. States
 
@@ -170,7 +173,31 @@ situation where that state was on during earlier days. Changes by Lantern, Adapt
 devices are never clues. The same change on 3 days that matches nothing is offered as a new state. Changes made
 *during* a state on 3 days are offered as its new `scale`, or as that light's new share if it has its own.
 
-## 7. Serviceability
+## 7. Switching a room
+
+(`places.py`; *area* in the code and API.) A place follows its sensors (`auto`) until someone says otherwise.
+
+| Word | Every light in the place | Until, unless told otherwise |
+|---|---|---|
+| `on` | the curve at `d = 1`: the room's `rhythm` or `max_pct`, under the night cap, whoever is or isn't seen | `empty`, or 6 hours |
+| `off` | 0 | `empty`; `changed` if nobody's in |
+| `alone` | never sent anything | `changed` |
+
+* `empty` = the first time someone has been in and the room is empty again. `changed` = until the next word.
+* A new word replaces the old one and any changes by hand; later changes by hand apply on top of it. It takes effect at once,
+  with a 2 s fade.
+* It's stored, so it survives a restart. Used while out of touch with Home Assistant, it happens once we're back.
+* Lantern sets these levels, so they never count as evidence for states or the shape of the day.
+* `POST /api/rooms/<room>/switch {mode, until?}` · `POST /api/house/switch {mode: auto|off}`, which skips rooms that are left
+  alone and, for `off`, leaves empty rooms on automatic.
+
+**In Home Assistant** (`Controls`, opt-in per room): an `input_select` helper. Lantern keeps what both sides last agreed on;
+whichever side differs from that has changed, and wins. A renamed helper is found again by its id; a deleted one is let go.
+
+**Zones, later.** Words are kept by place, `room` or `room/zone`, and a light goes by the nearest one: its zone's, then its
+room's. The engine does this already (tested). What's missing is a way to say it: an endpoint, a switch, and a dropdown.
+
+## 8. Serviceability
 
 **The lights never wait for the past.** Working the history out (hourly, or after an import) runs in its own thread. Until it's
 done, the engine and the pages use what was known before.

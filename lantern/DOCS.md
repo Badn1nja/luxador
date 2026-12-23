@@ -17,6 +17,25 @@ Lights that follow presence and darkness, learned from your house. Open it from 
 - If a sensor sits somewhere dim, give the room its own "dark" and "bright enough" points in **Setup › Sensors**.
 - Home Assistant access is automatic (Supervisor token); no URL or token needed.
 
+## Turning a room on or off
+
+Every room on **Home** has a switch:
+
+| Choice | What it does | Until |
+|---|---|---|
+| Automatic | follows who's in and how dark it is | |
+| On | every light, as bright as this time of day allows, even if no sensor sees you | the room empties, or six hours |
+| Off | every light, even with someone in | the room empties; for an empty room, until you change it |
+| Leave alone | Lantern doesn't touch these lights | you change it |
+
+**Keep it on** or **Keep it off** makes it last until you change it. If you change one lamp by hand meanwhile, that lamp
+does what you set. With more than one room, **All off** and **All automatic** do them all, except rooms you leave alone.
+
+**Trying Lantern on real lights?** Set every room but one to *Leave alone*, then turn dry run off.
+
+**From Home Assistant:** *Setup › Room › Add it* makes a dropdown such as `input_select.lantern_living_room` with the same
+four choices. In an automation, use the action *Select: Select option* on it.
+
 ## States
 
 A state is something a room does again and again, such as "Weekday evening, TV and sofa". Lantern finds them in the
@@ -58,7 +77,8 @@ no bulb is told two things at once. **Setup › Lights** shows which, and can ta
 ## One controller per light
 
 Take the lights Lantern controls out of Magic Areas, Adaptive Lighting and any automations. If something else keeps
-writing to them, *Home* says so.
+writing to them, *Home* says so. An automation that should switch a whole room can use the room's dropdown instead (see
+*Turning a room on or off*).
 
 ## Pages
 

@@ -74,6 +74,8 @@ class FakeHouse:
         self.daylight = 0.0
         self.refuse = 0                           # answer this many service calls with an error
         self.away = False                         # turn new connections down
+        self.meanwhile: list[Any] = []            # do these just after answering how everything is
+        self.helpers: dict[str, dict[str, Any]] = {}  # dropdowns made through the API: id -> what was asked for, and its entity
         self._sockets: set[WebSocket] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         for e, modes in MODES.items():
@@ -156,6 +158,37 @@ class FakeHouse:
         """Someone does this in the app."""
         self._do(self._light, entity, pct, PERSON)
 
+    def pick(self, entity: str, option: str, user: str | None = PERSON) -> None:
+        """Someone (or an automation: no user) picks this in a dropdown."""
+        self._do(lambda: self._put(entity, option, self.states[entity]["attributes"], user))
+
+    def rename(self, entity: str, to: str) -> None:
+        def run() -> None:
+            next(h for h in self.helpers.values() if h["entity"] == entity)["entity"] = to
+            self._put(to, self.states[entity]["state"], self.states[entity]["attributes"])
+            self._drop(entity)
+        self._do(run)
+
+    def _drop(self, entity: str) -> None:
+        old = self.states.pop(entity)
+        for ws in list(self._sockets):
+            self._loop.create_task(self._tell(ws, {"id": 2, "type": "event", "event": {"event_type": "state_changed", "data": {
+                "entity_id": entity, "old_state": old, "new_state": None}}}))
+
+    def _helper(self, msg: dict[str, Any]) -> Any:
+        """input_select/create, /list and /delete, the way Home Assistant's own page uses them."""
+        what = msg["type"].split("/")[1]
+        if what == "create":
+            slug = msg["name"].lower().replace(" ", "_")
+            made = {k: msg[k] for k in ("name", "icon", "options")} | {"id": slug}
+            self.helpers[slug] = {**made, "entity": f"input_select.{slug}"}
+            self._put(f"input_select.{slug}", msg["options"][0], {"friendly_name": msg["name"], "options": msg["options"]})
+            return made
+        if what == "delete":
+            self._drop(self.helpers.pop(msg["input_select_id"])["entity"])
+            return None
+        return [{k: v for k, v in h.items() if k != "entity"} for h in self.helpers.values()]
+
     def day(self, lux: float) -> None:
         def run() -> None:
             self.daylight = lux
@@ -228,7 +261,10 @@ class FakeHouse:
         @app.get("/api/states")
         async def states(req: Request) -> list[dict[str, Any]]:
             check(req)
-            return list(self.states.values())
+            now = list(self.states.values())
+            if self.meanwhile:  # the answer is on its way, and something happens
+                self.meanwhile.pop(0)()
+            return now
 
         @app.get("/api/history/period/{start:path}")
         async def history(start: str, req: Request, filter_entity_id: str, end_time: str) -> list[list[dict[str, Any]]]:
@@ -255,6 +291,8 @@ class FakeHouse:
                 e = body["entity_id"]
                 pct = 0.0 if service == "turn_off" else body.get("brightness_pct", self.level(e) or 100)
                 self._light(e, pct, LANTERN, color_temp_kelvin=body.get("color_temp_kelvin"), rgb_color=body.get("rgb_color"))
+            if domain == "input_select":
+                self._put(body["entity_id"], body["option"], self.states[body["entity_id"]]["attributes"], LANTERN)
             return []
 
         @app.post("/pretend")
@@ -282,15 +320,21 @@ class FakeHouse:
                 await ws.send_text(json.dumps({"type": "auth_ok" if ok else "auth_invalid"}))
                 while ok:
                     msg = json.loads(await ws.receive_text())
+                    if msg["type"] == "ping":
+                        await ws.send_text(json.dumps({"id": msg["id"], "type": "pong"}))
+                        continue
                     if msg["type"] == "subscribe_events":
                         self._sockets.add(ws)
                     result = {
                         "auth/current_user": {"id": LANTERN},
                         "config/area_registry/list": [{"area_id": "studio", "name": "Studio"}],
                         "config/device_registry/list": [],
-                        "config/entity_registry/list": [{"entity_id": e, "area_id": "studio"} for e in self.states if "studio" in e],
+                        "config/entity_registry/list": [{"entity_id": e, "area_id": "studio"} for e in self.states if "studio" in e]
+                        + [{"entity_id": h["entity"], "platform": "input_select", "unique_id": i} for i, h in self.helpers.items()],
                         "recorder/statistics_during_period": {},
                     }.get(msg["type"])
+                    if msg["type"].startswith("input_select/"):
+                        result = self._helper(msg)
                     await ws.send_text(json.dumps({"id": msg["id"], "type": "result", "success": True, "result": result}))
             self._sockets.discard(ws)
 
