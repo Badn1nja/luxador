@@ -140,6 +140,10 @@ Lantern is also the remote control: each light, or all of them, to a level and a
 Nearly everything the two do for lights is here too. What isn't is listed in
 [COMPARISON.md](COMPARISON.md). Speakers and TVs are only listened to: what's playing tells one state from another.
 
+## Next: a clearer layout, temperature and air (planned)
+
+Written out in [PLAN-COMFORT.md](PLAN-COMFORT.md). They're shown, never controlled: Lantern stays about light.
+
 ## Charts (built)
 
 Day, week and year on one page (`charts.py`), all drawn the same way: time by light level, in one blue. "Planned" is the

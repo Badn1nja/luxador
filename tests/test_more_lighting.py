@@ -243,3 +243,15 @@ def test_a_removed_room_takes_its_helper_along(home):
     assert home.web.delete("/api/house/rooms/studio").status_code == 200
     home.pass_time(steps=2)
     assert helper not in home.house.states
+
+
+def test_the_helper_is_right_at_once_even_if_lantern_looked_before_it_was_there(home):
+    """Home Assistant says a helper was made before it says what state it's in. Looking in between mustn't cost a minute."""
+    home.web.post("/api/house/rooms/studio/control", json={"what": "in_use", "on": True})
+    helper = home.web.get("/api/house/structure").json()["in_use"]["studio"]
+    home.heard()
+    known = home.rt.bridge.states.pop(helper)
+    home.web.portal.call(home.rt.in_use.step)
+    home.rt.bridge.states[helper] = known
+    sit_down(home)
+    assert home.house.states[helper]["state"] == "on"

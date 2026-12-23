@@ -265,7 +265,8 @@ class InUse:
         self.rt = rt
         m = rt.echo.load_model("_house", "ha_in_use")
         self.made: dict[str, dict[str, str]] = json.loads(m[1]) if m else {}  # room -> id, entity
-        self._again: dict[str, float] = {}
+        self._again: dict[str, float] = {}  # a command that failed: when to try it once more
+        self._look: dict[str, float] = {}   # one we can't see: when to look for it again. Once we do see it, there's no wait
 
     def _save(self) -> None:
         self.rt.echo.save_model("_house", "ha_in_use", json.dumps(self.made))
@@ -291,17 +292,16 @@ class InUse:
 
     async def step(self) -> None:
         for room, c in list(self.made.items()):
-            snap, st = self.rt.presence_snap.get(room), self.rt.bridge.states.get(c["entity"]) or {}
-            if time.monotonic() < self._again.get(room, 0.0):
-                continue
+            snap, st, now = self.rt.presence_snap.get(room), self.rt.bridge.states.get(c["entity"]) or {}, time.monotonic()
             if room not in self.rt.rooms:
-                if self.rt.place_is_gone(room):
-                    self._again[room] = time.monotonic() + LOOK_SECONDS
+                if now >= self._look.get(room, 0.0) and self.rt.place_is_gone(room):
+                    self._look[room] = now + LOOK_SECONDS
                     self.rt._start(self.remove(room), f"in use {room}")
             elif st.get("state") not in ("on", "off"):
-                self._again[room] = time.monotonic() + LOOK_SECONDS
-                self.rt._start(self._look_for(room, c), f"in use {room}")
-            elif snap and (want := "on" if snap.occupied else "off") != st["state"]:
+                if now >= self._look.get(room, 0.0):
+                    self._look[room] = now + LOOK_SECONDS
+                    self.rt._start(self._look_for(room, c), f"in use {room}")
+            elif now >= self._again.get(room, 0.0) and snap and (want := "on" if snap.occupied else "off") != st["state"]:
                 if not await self.rt.bridge.call("input_boolean", f"turn_{want}", {"entity_id": c["entity"]}):
                     self._again[room] = time.monotonic() + ha_bridge.RETRY_SECONDS
 

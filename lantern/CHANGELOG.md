@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.1
+
+- Fixed: a new "in use" helper could show the wrong thing for its first minute.
+
 ## 0.33.0
 
 **What you change yourself stays, and Lantern now does nearly everything Adaptive Lighting and Magic Areas do for lights.** What it
