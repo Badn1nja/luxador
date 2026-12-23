@@ -25,8 +25,8 @@ New work has to pass all of these. If it can't, it waits.
    Use a sensor you already have when it's better, and fall back when it drops out.
 4. **One set of facts.** Raw sensors are cleaned in one place (`readings.py`), and the engine, pages and learning share
    the same answer.
-5. **One page, one question.** Home: what's happening? Charts: what happened? States: what does this room do? Tune: how
-   much light? Setup: what belongs where? There's no drawer for leftovers.
+5. **One place for everything.** What counts for every room is in General, what's about one room is on that room's pages, and
+   what's about one light is with that light. Each page answers one question. There's no drawer for leftovers.
 6. **Suggest, never silently change.** Say why, let the person decide, and remember a no.
 7. **Nothing made up.** States, shapes and levels come from the house's own history, or from you. No presets.
 8. **Say when you don't know.** A missing or broken sensor is named, never replaced with a made-up number.
@@ -53,7 +53,7 @@ New work has to pass all of these. If it can't, it waits.
 | HA bridge (connect, send-on-change, own-change detection, dry run) | The only way anything reaches a bulb |
 | Rooms + zones config, room/zone presence with clear delay | Phase 0/2 foundation |
 | **Standard engine**: general curve × presence, zone-owned lights, per-light settings, trace | The core loop |
-| Tune page: curve, room › zones › lights, grid, "why, right now" | The control surface for the core loop |
+| Curve, light and why pages: curve, room › zones › lights, grid, "why, right now" | The control surface for the core loop |
 | History import + live capture + 5-minute grid | Phase 1 itself |
 | Data page: timeline, coverage, light heatmap, sleep/wake times | How you *see* Phase 1 data |
 | Retention + storage card | Keeps the database from bloating |
@@ -84,15 +84,28 @@ New work has to pass all of these. If it can't, it waits.
 | Yearly sun model + seasonal lift | Real maths; off by default; tuning belongs in Phase 3/4 |
 | Legacy rules engine, overlays YAML studio, rule add/remove | Kept as the fallback engine; editing UI hidden |
 
-## Pages (v0.20.0)
+## Pages (v0.31.0)
 
-| Page | Holds |
+Two levels: General or a room, then one thing about it.
+
+| General | Holds |
 |---|---|
-| **Home** | Each room now, its state, what Lantern would like to ask, what changed and why, adding a room |
+| **Overview** | Each room now with its switch, everything off, what changed and why, adding a room |
+| **Light level** | The curve and the night, for every room |
+| **Year** | The sun and the seasonal lift |
+| **Settings** | Dry run, storage, a copy of the settings |
+
+| A room | Holds |
+|---|---|
+| **Now** | Its switch, all its lights at once, its state, today so far and next, what Lantern would like to ask, what changed and why |
+| **Lights** | Each light: setting it, what it does by itself, why it's at its level. Which lights are in the room |
+| **Sensors** | Presence, spots, the light sensor with its own dark and bright points, TV and music, daylight and lamps |
+| **Day** | The shape of the day, and a typical day |
+| **States** | Today and what to expect from it, a usual day, each state's lights, and the evidence behind them |
 | **Charts** | Day, week and year: what happened next to what was planned |
-| **States** | Today and what to expect from it, what the room does through a usual day, each state's lights, and the evidence behind them |
-| **Tune** | The shape of the day, the curve, each light, "why, right now", lamps and daylight, the year |
-| **Setup** | The room and its spots, sensors (with live readings), lights, history (import, storage, backup) |
+| **Settings** | Name, history and import, the switch in Home Assistant, removing it |
+
+Replaced in v0.31.0: Home, Tune and Setup, which mixed what counts for every room with what's about one.
 
 Cut in v0.20.0: More (Data, Patterns, Log), whose useful parts moved to the page they belong to, and the made-up states.
 Cut in v0.13.0, because nothing used them: OPNsense and network devices, sensor profiles, entities attached to "home",
@@ -107,15 +120,19 @@ A state joins what used to be two things: patterns Lantern learned and intention
 
 1. **Find and use** *(built, v0.20.0)*: a room's states are read from its history, each light with its own level. You can
    rename one, change it, or let it set the lights.
-2. **Predict** *(built, v0.20.2)*: States and Home show what to expect from the rest of today, next to what happened, with
+2. **Predict** *(built, v0.20.2)*: States and Now show what to expect from the rest of today, next to what happened, with
    how often such a forecast was right (`forecast.py`, see phase1-data 1.4). It's only shown; it never sets a light.
-3. **Act** *(built, v0.20.3)*: Home offers to let a state set the lights once it has proved itself: right at least four
+3. **Act** *(built, v0.20.3)*: Now offers to let a state set the lights once it has proved itself: right at least four
    times out of five, on at least six days, each judged by the other days (`found.py`, `kept_to`).
 
 ## Switching rooms (built, v0.30.0)
 
 What Magic Areas does with a light group, a presence hold and a "light control" switch per area is one switch here: automatic,
-on, off or leave alone (STANDARD §7). It's on Home and, if you want, in Home Assistant. Next: the same for spots in a room.
+on, off or leave alone (STANDARD §7). It's on Overview, on the room's Now page and, if you want, in Home Assistant. Next: the same for spots in a room.
+
+## Setting the lights (built, v0.31.0)
+
+Lantern is also the remote control: each light, or all of them, to a level and a warmth that holds until the room empties.
 
 ## Charts (built)
 

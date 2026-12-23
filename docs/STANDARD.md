@@ -59,7 +59,7 @@ room's `rhythm` at that time of day, or `max_pct` without one.
 
 `rhythm` is learned (`rhythm.py`) from hours when someone was in, awake, and the sun was down: the median over days of the
 brightest light, needing 3 days for an hour and 3 hours for a shape. Hours without evidence are joined up from their
-neighbours. Levels Lantern set never count. It's offered on Home, never applied by itself.
+neighbours. Levels Lantern set never count. It's offered on the room's Now page, never applied by itself.
 
 `lux_base` and `daylight` are learned, and only used after **Use what was learned**. The room's `lux_sensor` is **indoor** (daylight + lamps). Ambient daylight = reading − `lux_base` − Σ lamp `lux_gain` × level.
 
@@ -100,8 +100,9 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 
 At run time, on top of the settings: the room's **switch** (§7), if it isn't on automatic, replaces everything up to changes by
 hand. Otherwise the room's **state** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
-out), then **changes by hand** (they wear off over the half-life; off lasts until the room empties), then **pins** from learned patterns
-(pinned / off / ignore for a light in a learned pattern; a moment unlike any pattern matches none).
+out), then **pins** from learned patterns (pinned / off / ignore for a light in a learned pattern; a moment unlike any pattern
+matches none), then **changes by hand**: set in Lantern, a level holds until the room empties; made elsewhere, it wears off over the
+half-life. Off lasts until the room empties. A pin does outrank a change that's wearing off.
 
 ## 4. The pipeline (every tick, every light)
 
@@ -117,7 +118,7 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 | 4b | `intention` | the room's state, if one is on: × its share of the usual level, or the light's own share, warmer/cooler, or off for lights it silences. `fixed` and `switch` lights keep their level |
 | 5 | `layers` | TV / party / sleep / wake blended by weight; seasonal lift |
 | 6 | `clamp` | the light's min/max and the night cap: limits on what Lantern does by itself |
-| 7 | `manual` | what a person did: exactly the level they set, wearing off over the half-life. Off stays off until the room empties. No limit holds this back |
+| 7 | `manual` | what a person did: exactly the level they set. From Lantern's own page it holds, warmth too, whether or not anyone's seen; from anywhere else it wears off over the half-life. Off stays off until the room empties. No limit holds this back |
 | 8 | `pins` | pattern pin / off / ignore, when the moment fits a learned pattern |
 | 9 | `output` | fade time (soft start/stop); only sent if anyone could see the difference (1 % or 50 K), and never while a fade is still on its way there |
 
@@ -128,10 +129,12 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 * Out of touch with Home Assistant, Lantern does nothing at all: not knowing isn't the same as nobody in.
 * A bulb is only ever set once: a Home Assistant group that shares bulbs with another light is left alone.
 
-* Nobody present (after the clear delay) → the light is off, unless pinned or the room is switched on.
+* Nobody present (after the clear delay) → the light is off, unless pinned, the room is switched on, or someone set the light
+  in Lantern since the room was last empty (at most 6 hours, if nobody's ever seen).
 * A light with `enabled: false`, or `ignore` pinned, or in a room that's left alone, is never sent a command.
 * Output never exceeds the light's `max_pct`, or the night cap during the night window (pins excepted).
-* Dry run sends nothing to Home Assistant.
+* Dry run sends nothing to Home Assistant, not even what a person sets in Lantern; the page says so and offers to turn it off.
+* Dry run is the app's `dry_run` option or the switch in Lantern, whichever changed last.
 * An unchanged target is never re-sent, except when someone uses the room's switch.
 * The engine takes one look at a time, so an "off" is never overtaken by an earlier "on".
 
@@ -187,7 +190,10 @@ devices are never clues. The same change on 3 days that matches nothing is offer
 * A new word replaces the old one and any changes by hand; later changes by hand apply on top of it. It takes effect at once,
   with a 2 s fade.
 * It's stored, so it survives a restart. Used while out of touch with Home Assistant, it happens once we're back.
-* Lantern sets these levels, so they never count as evidence for states or the shape of the day.
+* Lantern sets these levels, so they never count as evidence for states or the shape of the day. A single light someone sets
+  in Lantern (`remote.py`) does count: that level is a person's choice.
+* `POST /api/rooms/<room>/lights {light?, level?, kelvin?}` sets one light, or all of them; without a level or warmth it goes
+  back to automatic. `POST /api/house/dry_run {on, rooms?}`: `rooms` are the ones Lantern runs, the others are left alone.
 * `POST /api/rooms/<room>/switch {mode, until?}` · `POST /api/house/switch {mode: auto|off}`, which skips rooms that are left
   alone and, for `off`, leaves empty rooms on automatic.
 

@@ -1,5 +1,5 @@
 name: Lantern
-version: "0.30.0"
+version: "0.31.0"
 slug: lantern
 description: Lights that follow presence and darkness, learned from your house.
 url: https://github.com/Badn1nja/luxador

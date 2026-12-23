@@ -118,13 +118,17 @@ class RoomConfig(BaseModel):
 
 
 class PunchState(BaseModel):
-    """What someone did to a light by hand: a difference that wears off, or off until the room empties."""
+    """What someone did to a light by hand: a difference that wears off, a level that's held, or off. The last two are
+    until the room empties."""
 
     role: str
     delta_pct: float
     pushed_at: datetime
     half_life_minutes: float = 45.0
     off: bool = False
+    level: float | None = None  # held at exactly this
+    kelvin: int | None = None
+    seen: bool = False  # someone has been in since
     actor: str = "user"
 
 
@@ -156,6 +160,7 @@ class RoleEvaluation(BaseModel):
     hands_off: bool = False  # disabled or 'ignore' pinned: never send a command
     zone: str | None = None
     transition_s: int | None = None
+    by_person: bool = False  # Lantern sends it, but someone chose it
 
 
 class RoomInputs(BaseModel):

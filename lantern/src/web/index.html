@@ -26,9 +26,20 @@
     #status { margin-left: auto; display: flex; gap: 6px 14px; flex-wrap: wrap; justify-content: flex-end; font-size: .8rem; color: var(--muted); }
     .dot::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--muted)); margin-right: 6px; }
     nav { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
-    nav div { display: flex; max-width: 1120px; margin: 0 auto; padding: 0 12px; }
-    nav a { flex: 0 1 auto; padding: 12px 14px; color: var(--muted); text-decoration: none; font-weight: 600; border-bottom: 2px solid transparent; }
-    nav a[aria-current] { color: var(--text); border-color: var(--blue); }
+    nav > div { display: flex; max-width: 1120px; margin: 0 auto; padding: 0 12px; overflow-x: auto; scrollbar-width: none; }
+    nav > div::-webkit-scrollbar { display: none; }
+    nav a { flex: none; white-space: nowrap; color: var(--muted); text-decoration: none; font-weight: 600; }
+    nav a:hover, nav a[aria-current] { color: var(--text); }
+    #nav { border-bottom: 1px solid var(--line); }
+    #nav a { padding: 11px 14px 9px; border-bottom: 2px solid transparent; }
+    #nav a[aria-current] { border-color: var(--blue); }
+    #tabs { padding-block: 6px; gap: 2px; }
+    #tabs a { padding: 6px 12px; border-radius: 8px; font-size: .88rem; }
+    #tabs a[aria-current] { background: var(--raised); }
+    h1 span { color: var(--muted); font-weight: 400; }
+    h2 a { color: inherit; text-decoration: none; } h2 a::after { content: " ›"; color: var(--muted); } h2 a:hover { color: var(--blue-hi); }
+    a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+    #status a { color: inherit; }
     main { max-width: 1120px; margin: 0 auto; padding: 18px 20px 60px; }
     .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 14px; }
     .head > div { min-width: 0; flex: 1 1 260px; }
@@ -45,7 +56,7 @@
     .item > :first-child { min-width: 0; overflow-wrap: anywhere; }
     .item small { display: block; }
     .item.wrap { flex-wrap: wrap; } .item.wrap > :first-child { flex: 1 1 210px; }
-    #fights:empty { display: none; }
+    #fights:empty, #asks:empty { display: none; }
     .chip { display: inline-block; font-size: .76rem; padding: 2px 9px; border-radius: 99px; background: var(--raised); color: var(--muted); white-space: nowrap; }
     .chip.on { background: var(--blue-btn); color: #fff; }
     .note { background: var(--raised); border-left: 3px solid var(--blue); border-radius: 8px; padding: 12px 14px; }
@@ -78,7 +89,7 @@
       .field:not(.short) { grid-template-columns: minmax(0, 1fr) auto; }
       .field:not(.short) .fc { grid-column: 1 / -1; grid-row: 2; }
       header { padding: 10px 14px 6px; } main { padding: 14px 12px 60px; } .card { padding: 14px; }
-      nav div { padding: 0 4px; } nav a { flex: 1 1 0; text-align: center; padding: 12px 2px; font-size: .9rem; }
+      nav > div { padding-inline: 6px; } #nav a { padding-inline: 10px; } #tabs { gap: 0; } #tabs a { padding: 6px 7px; font-size: .84rem; }
     }
     .fc { display: flex; gap: 8px; align-items: center; min-width: 0; }
 
@@ -134,7 +145,7 @@
 </head>
 <body>
   <header><span aria-hidden="true" style="font-size:1.4rem">🏮</span><b>Lantern</b><div id="status" role="status"></div></header>
-  <nav aria-label="Pages"><div id="nav"></div></nav>
+  <nav aria-label="Pages"><div id="nav"></div><div id="tabs"></div></nav>
   <main><div class="head" id="head"></div><div id="page"></div></main>
   <div id="tip"></div>
   <div id="toast" role="status"></div>
@@ -191,7 +202,7 @@
     const FMT = {
       pct: (v) => `${Math.round(v)}%`, share: (v) => v ? `${Math.round(v * 100)}%` : "off", lux: (v) => v == null ? "–" : v >= 1000 ? `${(v / 1000).toFixed(1)}k lx` : `${v < 10 ? Math.round(v * 10) / 10 : Math.round(v)} lx`,
       signed: (v) => v ? `${v > 0 ? "+" : "−"}${Math.abs(Math.round(v))}%` : "0%", warm: (v) => v ? `${Math.abs(v)}K ${v < 0 ? "warmer" : "cooler"}` : "as usual", min: (v) => v ? `${v} min` : "none",
-      shape: (v) => v < .95 ? "bright early" : v > 1.05 ? "bright late" : "even", kelvin: (v) => `+${Math.round(v)}K`, plus: (v) => `+${Math.round(v)}%`,
+      shape: (v) => v < .95 ? "bright early" : v > 1.05 ? "bright late" : "even", kelvin: (v) => `+${Math.round(v)}K`, lit: (v) => v ? `${Math.round(v)}%` : "off", white: (v) => `${Math.round(v)}K`, plus: (v) => `+${Math.round(v)}%`,
     };
     let fieldN = 0;
     function field(label, control, { help = "", out, extra = "", short = false } = {}) {
@@ -218,17 +229,17 @@
     const card = (title, sub, body, side = "", id = "") => `<section class="card" ${id ? `id="${id}"` : ""}>${side ? `<div class="row"><h2>${title}</h2>${side}</div>` : title ? `<h2>${title}</h2>` : ""}${sub ? `<p class="sub">${sub}</p>` : ""}${body}</section>`;
     const table = (key, head, rows, label = "Show as a table") => fold(key, label, `<div class="scroll"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
 
-    // Our own question box: browser pop-ups can be blocked inside other apps. Resolves to the text, true, or null.
-    function ask(message, { input = false, value = "", placeholder = "", ok = "OK", bad = false } = {}) {
+    // Our own question box: browser pop-ups can be blocked inside other apps. Resolves to the text, what's ticked, true, or null.
+    function ask(message, { input = false, value = "", placeholder = "", ok = "OK", bad = false, tick = null } = {}) {
       return new Promise(resolve => {
         const d = document.createElement("dialog");
-        d.innerHTML = `<p></p>${input ? `<input maxlength="40" autocomplete="off">` : ""}<div class="acts"><button class="btn" data-no>Cancel</button><button class="btn ${bad ? "bad" : "go"}" data-yes></button></div>`;
+        d.innerHTML = `<p></p>${input ? `<input maxlength="40" autocomplete="off">` : ""}${(tick || []).map(([k, l, on]) => `<label class="acts" style="padding:6px 0;justify-content:flex-start"><input type="checkbox" value="${esc(k)}" ${on ? "checked" : ""} style="margin:0"><b>${esc(l)}</b></label>`).join("")}<div class="acts"${tick ? ` style="margin-top:14px"` : ""}><button class="btn" data-no>Cancel</button><button class="btn ${bad ? "bad" : "go"}" data-yes></button></div>`;
         d.querySelector("p").textContent = message;
         d.querySelector("[data-yes]").textContent = ok;
-        const box = d.querySelector("input");
+        const box = tick ? null : d.querySelector("input");
         if (box) { box.value = value; box.placeholder = placeholder; box.setAttribute("aria-label", message); }
         // Settled by the buttons themselves: some in-app browsers block form submission or never send "close"
-        const done = (yes) => { const v = !yes ? null : box ? box.value.trim() : true; d.close(); d.remove(); resolve(v); };
+        const done = (yes) => { const v = !yes ? null : tick ? [...d.querySelectorAll("input:checked")].map(x => x.value) : box ? box.value.trim() : true; d.close(); d.remove(); resolve(v); };
         d.querySelector("[data-yes]").addEventListener("click", () => done(true));
         d.querySelector("[data-no]").addEventListener("click", () => done(false));
         box?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); done(true); } });
@@ -390,77 +401,118 @@
     }
     const DAY_X = (step) => () => [0, 6, 12, 18, 24].map(h => [Math.min(h * 60 / step, 1440 / step - 1), h === 24 ? "24:00" : hm(h * 60), h === 0 ? "start" : h === 24 ? "end" : "middle"]);
 
-    // ===================================================================== PAGES
-    const V = { page: "home", room: null, rooms: [], n: 0 };
-    const PAGES = {
-      home: { name: "Home", title: "Home", sub: "What each room is doing, and why.", load: home },
-      charts: { name: "Charts", title: "Charts", sub: "What your lights did, next to what Lantern had planned.", load: charts },
-      states: { name: "States", title: "States", sub: "What this room does again and again, worked out from its own history.", load: states },
-      tune: { name: "Tune", title: "Tune", sub: "How bright, when. Changes save as you make them.", load: tune },
-      setup: { name: "Setup", title: "Setup", sub: "Which lights and sensors belong to this room.", load: setup },
+    // ===================================================================== PAGES: Lantern › General, or a room › one thing about it
+    const V = { room: null, tab: "overview", rooms: [], n: 0, dry: true };
+    const GENERAL = {
+      overview: { name: "Overview", sub: "What every room is doing right now.", load: pgOverview },
+      level: { name: "Light level", sub: "How bright, for how dark, in every room. Changes save as you make them.", load: pgLevel },
+      year: { name: "Year", sub: "What the seasons change, in every room. Changes save as you make them.", load: pgYear },
+      settings: { name: "Settings", sub: "Dry run, what's kept, and a copy of your settings.", load: pgGeneral },
     };
+    const ROOM = {
+      now: { name: "Now", sub: "What it's doing, and why.", load: pgNow },
+      lights: { name: "Lights", sub: "Set them yourself, and choose what each one does by itself.", load: pgLights },
+      sensors: { name: "Sensors", sub: "How Lantern knows who's in and how bright it is.", load: pgSensors },
+      day: { name: "Day", sub: "How bright this room goes, hour by hour.", load: pgDay },
+      states: { name: "States", sub: "What this room does again and again, worked out from its own history.", load: states },
+      charts: { name: "Charts", sub: "What the lights did, next to what Lantern had planned.", load: charts },
+      settings: { name: "Settings", sub: "Its name, its history, and its switch in Home Assistant.", load: pgRoom },
+    };
+    const tabs = () => V.room ? ROOM : GENERAL;
+    const at = (id, tab) => id ? `#room/${id}/${tab}` : `#general/${tab}`;
+    const link = (label, id, tab, cls = "") => `<a class="btn ${cls}" href="${esc(at(id, tab))}">${label}</a>`;
     const room = () => V.rooms.find(r => r.room === V.room);
     const roomPath = (p) => `rooms/${V.room}/${p}`;
 
-    async function loadRooms() {
-      V.rooms = (await api("rooms")).rooms;
-      let was = V.room;
-      try { was ||= localStorage.getItem("lantern.room"); } catch (e) { /* private window */ }
-      V.room = V.rooms.some(r => r.room === was) ? was : V.rooms[0]?.room || null;
+    async function loadRooms() { const d = await api("rooms"); V.rooms = d.rooms; status(d); }
+    function status(d) {
+      V.dry = d.dry_run;
+      $("status").innerHTML = `<span class="dot" style="--c:var(${d.ha_connected ? "--ok" : "--bad"})">${d.ha_connected ? "Connected" : "Not connected"}</span><a ${d.ha_connected || d.dry_run ? "" : "hidden"} href="${at(null, "settings")}" class="dot" style="--c:var(${d.dry_run ? "--warn" : "--ok"})">${d.dry_run ? "Dry run: lights untouched" : "Setting the lights"}</a>`;
     }
-    function setRoom(id) { V.room = id; try { localStorage.setItem("lantern.room", id); } catch (e) { /* private window */ } }
-    ON.room = (v) => { setRoom(v); return go(V.page); };
-    DO.go = (d) => { if (d.room) setRoom(d.room); if (d.tab) SETUP.tab = d.tab; if (location.hash === `#${d.page}`) return go(d.page); location.hash = d.page; };
-    addEventListener("hashchange", () => go(location.hash.slice(1)));
+    function drawNav() {
+      const row = (host, items, cur) => {
+        host.innerHTML = items.map(([href, label, on]) => `<a href="${esc(href)}" ${on ? `aria-current="${cur}"` : ""}>${esc(label)}</a>`).join("");
+        const on = host.querySelector("[aria-current]");
+        if (on) host.scrollLeft = on.offsetLeft - (host.clientWidth - on.offsetWidth) / 2;
+      };
+      row($("nav"), [[at(null, "overview"), "General", !V.room], ...V.rooms.map(r => [at(r.room, V.room ? V.tab : "now"), r.friendly_name, r.room === V.room])], "true");
+      row($("tabs"), Object.entries(tabs()).map(([k, x]) => [at(V.room, k), x.name, k === V.tab]), "page");
+    }
+    function route() {
+      const [where, a, b] = location.hash.slice(1).split("/"), known = where === "room" && V.rooms.some(r => r.room === a), tab = known ? b : a;
+      V.room = known ? a : null;
+      V.tab = Object.hasOwn(tabs(), tab) ? tab : Object.keys(tabs())[0];
+      scrollTo(0, 0);
+      return go();
+    }
+    addEventListener("hashchange", route);
 
-    async function go(name, quiet = false) {
-      if (!PAGES[name]) name = "home";
-      const p = PAGES[name], n = ++V.n, live = () => n === V.n;
-      const moved = V.page !== name;
-      V.page = name;
-      $("nav").innerHTML = Object.entries(PAGES).map(([k, x]) => `<a href="#${k}" ${k === name ? `aria-current="page"` : ""}>${x.name}</a>`).join("");
+    async function go(quiet = false) {
+      const p = tabs()[V.tab], n = ++V.n, live = () => n === V.n;
       if (!quiet) {
-        $("head").innerHTML = `<div><h1>${p.title}</h1><p class="sub">${p.sub}</p></div>${name !== "home" && V.rooms.length ? `<select aria-label="Room" data-on="room">${options(V.rooms.map(r => [r.room, r.friendly_name]), V.room)}</select>` : ""}`;
+        drawNav();
+        $("head").innerHTML = `<div><h1>${esc(V.room ? room().friendly_name : "General")} <span>› ${p.name}</span></h1><p class="sub">${p.sub}</p></div>`;
         $("page").innerHTML = `<p class="sub" role="status">Loading…</p>`;
-        if (moved) scrollTo(0, 0);
       }
       noTip();
-      if (name !== "home" && !V.room) return paint($("page"), card("Add a room first", "This page is about one room: its lights, who's in it and how bright it is.", btn("Add a room", "go", { page: "home" }, "go")));
       try { await p.load(live, quiet); } catch (e) {
         if (live()) quiet ? say(e.message, true) : paint($("page"), `<div class="note bad"><b>Couldn't load this page.</b><p>${esc(e.message)}</p>${btn("Try again", "retry")}</div>`);
       }
     }
-    const refresh = () => go(V.page, true);
-    DO.retry = () => go(V.page);
+    const refresh = () => go(true);
+    DO.retry = () => go();
 
-    // ===================================================================== HOME
+    // Live, but never redrawn under someone who's in the middle of something
+    let pressing = false;
+    addEventListener("pointerdown", () => pressing = true, true);
+    for (const e of ["pointerup", "pointercancel"]) addEventListener(e, () => pressing = false, true);
+    setInterval(() => {
+      if (["overview", "now", "lights"].includes(V.tab) && !document.hidden && !pressing && !document.querySelector("dialog, #addForm > *") && !$("page").querySelector("input:focus:not([type=range], [type=checkbox]), select:focus, button:disabled[data-busy]")) refresh();
+    }, 15000);
+
+    const OFFLINE = `<div class="note warn"><b>Not connected to Home Assistant</b><p class="sub">So there's nothing live to show. Lantern keeps trying by itself.</p></div>`;
     const HOME = { pick: null, added: null, strips: {} };
     const IMPORT = (label = "Import history") => `<div class="acts">${btn(label, "import", { days: 10 }, "go")}<span class="sub" role="status"></span></div>`;
 
-    async function home(live, quiet) {
+    // ===================================================================== DRY RUN: whether anything here reaches the lights
+    const dryNote = (dry) => dry ? `<div class="note warn"><b>Dry run is on, so the lights can't be set yet</b><p class="sub">Lantern only works out what it would do. Nothing reaches your lights until you let it.</p><div class="acts">${btn("Let Lantern set the lights…", "dryOff", {}, "go")}</div></div>` : "";
+    DO.dryOff = async () => {
+      const d = await api("overview"), alone = (r) => r.said?.mode === "alone";
+      if (!d.rooms.length) throw new Error("Add a room first.");
+      const rooms = await ask("Which rooms should Lantern set the lights in?\n\nIt starts right away. Rooms you don't tick are left alone, until you change that with their switch.\n\nIf Adaptive Lighting, Magic Areas or an automation runs the same lights, switch that off for them first, or they'll fight.",
+        { ok: "Start", tick: d.rooms.map(r => [r.room, r.friendly_name, V.room ? r.room === V.room : !alone(r)]) });
+      if (!rooms) return;
+      if (!rooms.length) throw new Error("Tick at least one room, or leave dry run on.");
+      await api("house/dry_run", { on: false, rooms });
+      await loadRooms(); say("Lantern sets the lights now."); await refresh();
+    };
+    DO.dryOn = async () => { await api("house/dry_run", { on: true }); await loadRooms(); say("Dry run is on. The lights stay as they are."); await refresh(); };
+
+    // ===================================================================== GENERAL › OVERVIEW
+    async function pgOverview(live, quiet) {
       const d = await api("overview");
       if (!live()) return;
-      $("status").innerHTML = `<span class="dot" style="--c:var(${d.ha_connected ? "--ok" : "--bad"})">${d.ha_connected ? "Connected" : "Not connected"}</span><span class="dot" style="--c:var(${d.dry_run ? "--warn" : "--ok"})">${d.dry_run ? "Dry run: lights untouched" : "Setting the lights"}</span>`;
+      status(d);
       if (!quiet || !$("rooms")) {
-        paint($("page"), `${d.ha_connected ? "" : `<div class="note warn"><b>Not connected to Home Assistant</b><p class="sub">So there's nothing live to show. Lantern keeps trying by itself.</p></div>`}
-          <div id="all"></div><div class="two" id="rooms"></div><div id="fights"></div>
+        paint($("page"), `${d.ha_connected ? "" : OFFLINE}<div id="all"></div><div class="two" id="rooms"></div><div id="fights"></div>
           ${d.rooms.length ? card("What changed, and why", "Every change to your lights, whoever made it.", `<div id="log" class="sub">Loading…</div>`) : ""}
           ${card(d.rooms.length ? "Add another room" : "Add your first room", "Pick an area from Home Assistant. You choose its lights and sensors before anything is saved.", `<div id="addForm"></div><div id="areas" class="sub">Reading your areas…</div>`)}`);
         areas(live);
       }
-      paint($("rooms"), d.rooms.map(r => homeRoom(r, d)).join(""));
+      paint($("rooms"), d.rooms.map(r => {
+        const now = roomNow(r, {}), n = roomAsks(r);
+        return card(`<a href="${esc(at(r.room, "now"))}">${esc(r.friendly_name)}</a>`, "", `${roomFacts(r, d)}${d.ha_connected ? roomSwitch(r) + `<p class="sub">${now[0]}. ${now[1]}</p>` : ""}
+          ${n ? `<div class="acts">${link(n > 1 ? `${n} questions for you` : "A question for you", r.room, "now", "mini")}</div>` : ""}`, roomChip(r, d));
+      }).join(""));
       $("rooms").hidden = !d.rooms.length;
       const alone = d.rooms.filter(r => r.said?.mode === "alone"), rest = d.rooms.length - alone.length;
-      $("all").hidden = !(d.ha_connected && d.rooms.length > 1 && rest);
+      $("all").hidden = !(d.ha_connected && rest > 1);
       paint($("all"), $("all").hidden ? "" : card("", "", `<div class="item wrap plain"><div><b>${alone.length ? `The ${many(rest, "room")} Lantern runs` : "Every room"}</b><small>A room that's empty comes on again when someone walks in.</small></div>
         <div class="acts">${btn("All off", "sayAll", { mode: "off" })}${btn("All automatic", "sayAll", { mode: "auto" }, "", d.rooms.some(r => r.said && r.said.mode !== "alone") ? "" : "disabled")}</div></div>`));
       if (d.rooms.length) homeLog(live, d.rooms);
-      for (const r of d.rooms) homeStrip(r.room, live, r.said?.mode === "alone");
     }
-    setInterval(() => {  // live, but never redrawn under someone who's in the middle of something
-      if (V.page === "home" && !document.hidden && !document.querySelector("dialog, #addForm > *") && !$("page").querySelector("input:focus, button:disabled")) refresh();
-    }, 15000);
 
+    // ---- what a room is doing, on Overview and on its own page
     const SAID = [["auto", "Automatic"], ["on", "On"], ["off", "Off"], ["alone", "Leave alone"]];
     function homeSaid(q, me) {
       if (q.mode === "alone") return ["Left alone", "Lantern doesn't touch these lights until you change it.", ""];
@@ -468,21 +520,85 @@
       return [on ? "On" : "Off", `${on ? "Every light, as bright as this time of day allows" : "Every light, even with someone in"}, until ${keep ? "you change it" : on ? "the room empties, or for six hours at most" : "the room empties"}.`,
         keep ? "" : btn(on ? "Keep it on" : "Keep it off", "say", { ...me, mode: q.mode, until: "changed" }, "mini")];
     }
-    function homeRoom(r, d) {
-      const q = r.said, s = r.state, a = s.active, held = a && !["trigger", "recognised"].includes(a.source), like = s.looks_like, me = { room: r.room };
+    const HELD = (a) => a && !["trigger", "recognised"].includes(a.source);
+    function roomNow(r, me) {
+      const q = r.said, s = r.state, a = s.active, like = s.looks_like;
       const change = btn(HOME.pick === r.room ? "Close" : "Change", "pickState", me, "mini");
-      const now = q ? homeSaid(q, me) : a ? [esc(a.name), esc(nice(a.why)) + (held ? ", until the room empties" : ""), change + (held ? btn("Let go", "hold", me, "mini") : "")]
+      return q ? homeSaid(q, me) : a ? [esc(a.name), esc(nice(a.why)) + (HELD(a) ? ", until the room empties." : "."), change + (HELD(a) ? btn("Let go", "hold", me, "mini") : "")]
         : like ? [`Looks like: ${esc(like.name)}`, like.use ? "It sets the lights once that has held for two minutes." : "The lights still follow the curve.", (like.use ? "" : btn("Use it", "useState", { ...me, ref: { id: like.id, key: like.key } }, "mini")) + change]
         : [r.occupied ? "Following the curve" : "Nobody in", r.occupied ? (s.options.length ? "This moment isn't like any of the room's states." : s.days < 3 ? "States show up after about three days of history." : "") : "The lights are off when the room is empty.", s.options.length || r.occupied ? change : ""];
-      const facts = [[nice(r.light.word) || "–", r.light.lux != null ? FMT.lux(r.light.lux) : "going by the sun"], ...(r.on_now == null ? [] : [[`${r.on_now} of ${r.total_roles}`, "lights on"]]), ...(q?.mode === "alone" ? [] : [[r.level ? FMT.pct(r.level) : "Off", d.dry_run ? "Lantern would set" : "Lantern sets"]])];
-      return card(esc(r.friendly_name), "", `${d.ha_connected ? `<div class="facts">${facts.map(([b, l]) => `<div><b>${esc(b)}</b><small>${esc(l)}</small></div>`).join("")}</div>` : ""}
-        <div data-strip="${esc(r.room)}" style="min-height:40px"></div>
-        ${(r.warnings || []).length ? `<div class="note warn">${r.warnings.map(w => `<p class="sub">${esc(w)}.</p>`).join("")}</div>` : ""}
-        ${d.ha_connected ? `<div class="seg wide" role="group" aria-label="${esc(r.friendly_name)}: all its lights">${SAID.map(([k, l]) => btn(l, "say", { ...me, mode: k }, "", `aria-pressed="${(q?.mode || "auto") === k}"`)).join("")}</div>
-        <div class="item wrap plain"><div><b>${now[0]}</b><small>${now[1]}</small></div><div class="acts">${now[2]}</div></div>` : ""}
-        ${HOME.pick === r.room && !q ? `<div class="note"><b>Hold one until the room empties</b><div class="acts">${s.options.map(o => btn(esc(o.name), "hold", { ...me, ref: { id: o.id, key: o.key } }, a?.id && a.id === o.id ? "go" : "")).join("")}${btn("Just the curve", "hold", { ...me, ref: { id: "normal" } }, a?.id === "normal" ? "go" : "")}</div>${s.options.length ? "" : `<p class="sub">There are no states to choose from yet. They appear by themselves once the room has some history.</p>`}</div>` : ""}
-        ${q ? "" : homeAsks(r, s, me)}`, d.ha_connected ? `<span class="chip ${r.occupied ? "on" : ""}">${r.occupied ? "Someone in" : "Empty"}</span>` : "");
     }
+    function roomFacts(r, d) {
+      const facts = [[nice(r.light.word) || "–", r.light.lux != null ? FMT.lux(r.light.lux) : "going by the sun"], ...(r.on_now == null ? [] : [[`${r.on_now} of ${r.total_roles}`, "lights on"]]), ...(r.said?.mode === "alone" ? [] : [[r.level ? FMT.pct(r.level) : "Off", d.dry_run ? "Lantern would set" : "Lantern sets"]])];
+      return d.ha_connected ? `<div class="facts">${facts.map(([b, l]) => `<div><b>${esc(b)}</b><small>${esc(l)}</small></div>`).join("")}</div>` : "";
+    }
+    const roomChip = (r, d) => d.ha_connected ? `<span class="chip ${r.occupied ? "on" : ""}">${r.occupied ? "Someone in" : "Empty"}</span>` : "";
+    const roomSwitch = (r) => `<div class="seg wide" role="group" aria-label="${esc(r.friendly_name)}: all its lights">${SAID.map(([k, l]) => btn(l, "say", { room: r.room, mode: k }, "", `aria-pressed="${(r.said?.mode || "auto") === k}"`)).join("")}</div>`;
+    const roomAsks = (r) => r.said ? 0 : (r.state.question ? 1 : 0) + r.state.suggestions.length + (r.state.offer || r.shape ? 1 : 0);
+
+    // ===================================================================== A ROOM › NOW
+    async function pgNow(live, quiet) {
+      const id = V.room, [d, L] = await Promise.all([api("overview"), api(roomPath("lights"))]), r = d.rooms.find(x => x.room === id);
+      if (!live()) return;
+      V.inside = L.occupied; status(d);
+      if (!quiet || !$("now")) paint($("page"), `${d.ha_connected ? "" : OFFLINE}<div id="dry"></div><div id="now"></div><div id="asks" class="stack"></div><div id="fights"></div>
+        ${card("What changed, and why", "Every change to this room's lights, whoever made it.", `<div id="log" class="sub">Loading…</div>`)}`);
+      const me = { room: id }, q = r.said, s = r.state, a = s.active, now = roomNow(r, me);
+      $("dry").hidden = !d.dry_run; paint($("dry"), dryNote(d.dry_run));
+      paint($("now"), card("Right now", "", `${roomFacts(r, d)}
+        <div data-strip="${esc(id)}" style="min-height:40px"></div>
+        ${(r.warnings || []).length ? `<div class="note warn">${r.warnings.map(w => `<p class="sub">${esc(w.replace(/\.+$/, ""))}.</p>`).join("")}</div>` : ""}
+        ${d.ha_connected ? `${roomSwitch(r)}<div class="item wrap plain"><div><b>${now[0]}</b><small>${now[1]}</small></div><div class="acts">${now[2]}</div></div>` : ""}
+        ${HOME.pick === id && !q ? `<div class="note"><b>Hold one until the room empties</b><div class="acts">${s.options.map(o => btn(esc(o.name), "hold", { ...me, ref: { id: o.id, key: o.key } }, a?.id && a.id === o.id ? "go" : "")).join("")}${btn("Just the curve", "hold", { ...me, ref: { id: "normal" } }, a?.id === "normal" ? "go" : "")}</div>${s.options.length ? "" : `<p class="sub">There are no states to choose from yet. They appear by themselves once the room has some history.</p>`}</div>` : ""}
+        ${d.ha_connected && q?.mode !== "alone" ? `<div>${allLights(L)}</div><div class="acts">${link("Each light", id, "lights", "mini")}</div>` : ""}`, roomChip(r, d)));
+      paint($("asks"), q ? "" : homeAsks(r, s, me));
+      homeLog(live, [r]);
+      homeStrip(id, live, q?.mode === "alone");
+    }
+
+    // ===================================================================== A ROOM › LIGHTS
+    const canSet = (L) => L.ha_connected && !L.dry_run && L.said?.mode !== "alone";
+    const isAt = (x) => (x.by === "you" && !V.dry ? x.wants : x.level ?? x.wants) ?? 0;  // a fade is still on its way: show where it's going
+    function allLights(L) {
+      const xs = L.lights.filter(x => !x.hands_off), mine = xs.some(x => x.by);
+      return range("Every light", Math.max(0, ...xs.map(isAt)), { min: 0, max: 100, fmt: "lit", on: "light", data: {}, off: !canSet(L) || !xs.length, help: mine ? "" : nice(UNTIL(L.occupied)), extra: mine ? btn("Automatic", "lightAuto", {}, "mini") : "" });
+    }
+    const UNTIL = (inside) => inside ? "until the room empties" : "for six hours, or until someone's been in and left";
+    const lightSay = (to) => say(`${to} ${UNTIL(V.inside)}.`);
+    const setLight = async (d, body) => { await api(roomPath("lights"), { light: d.light || null, ...body }); };
+    ON.light = async (v, d) => { await setLight(d, { level: v }); lightSay(v ? `${v}%` : "Off"); await refresh(); };
+    ON.warmth = async (v, d) => { await setLight(d, { kelvin: v }); lightSay(`${v}K`); await refresh(); };
+    DO.lightTo = async (d) => { await setLight(d, { level: +d.level }); lightSay(+d.level ? "On" : "Off"); await refresh(); };
+    DO.lightAuto = async (d) => { await setLight(d, {}); say("Automatic again."); await refresh(); };
+
+    async function pgLights(live) {
+      const [L, m, st, g] = await Promise.all([api(roomPath("lights")), api("house/model"), api("house/structure"), api(roomPath("grid")).catch(() => null), entities()]);
+      if (!live()) return;
+      M = m; SETUP.struct = st; V.inside = L.occupied; status(L);
+      const raw = st.rooms[V.room], alone = L.said?.mode === "alone", bad = modelNote();
+      paint($("page"), `${L.ha_connected ? dryNote(L.dry_run) : OFFLINE}${bad}
+        ${alone ? `<div class="note"><b>Lantern leaves this room alone</b><p class="sub">So its lights can't be set here either.</p><div class="acts">${btn("Let Lantern run it", "say", { room: V.room, mode: "auto" }, "go")}</div></div>` : ""}
+        ${L.lights.length > 1 && !alone && L.ha_connected ? card("", "", allLights(L)) : ""}
+        <div class="two">${L.lights.map(x => lightCard(x, L)).join("")}</div>
+        ${suLights(raw)}
+        ${g ? card("What every light would do", "Right now, for how dark it could be and where someone could be.", fold("grid", "Show the table", lightGrid(g))) : ""}`);
+    }
+    function lightCard(x, L) {
+      const s = M.model?.rooms[V.room]?.lights[x.light], gone = x.level == null, off = !canSet(L) || !!x.hands_off || gone, v = isAt(x), d = { light: x.light };
+      const tag = x.hands_off ? "Left alone" : !L.ha_connected ? "Not known" : gone ? "Not reporting" : x.by === "you" ? "Set by you" : x.by ? "Changed by hand" : "Automatic";
+      const why = x.hands_off ? `${esc(nice(x.hands_off))}.` : !L.ha_connected ? `Not known until Home Assistant is back.${x.by === "you" && x.wants != null ? ` You set it to ${x.wants ? `${x.wants}%` : "off"}.` : ""}` : gone ? "Home Assistant can't reach it right now." : x.by === "you" ? `${nice(UNTIL(L.occupied))}.` : x.by ? (x.wants ? "It drifts back to automatic by itself." : "Until the room empties.")
+        : L.dry_run ? `Lantern would ${x.wants ? `set it to ${x.wants}%` : "have it off"}.` : L.occupied ? "It follows how dark it is." : "It's off while nobody's in.";
+      const at = [x.zone && x.zone !== "room" ? nice(x.zone) : "", x.bulbs > 1 ? many(x.bulbs, "bulb") : "", x.missing && !gone ? `${x.missing} not reporting` : ""].filter(Boolean).join(" · ");
+      const k = x.by === "you" && x.wants_kelvin ? x.wants_kelvin : x.kelvin ?? x.wants_kelvin;
+      return card(esc(nice(x.light)), esc(at), `<div>${gone ? "" : x.dims ? range("Brightness", v, { min: 0, max: 100, fmt: "lit", on: "light", data: d, off })
+          : field("Power", () => `<div class="seg" role="group" aria-label="${esc(nice(x.light))}">${[[100, "On"], [0, "Off"]].map(([n, l]) => btn(l, "lightTo", { ...d, level: n }, "", `aria-pressed="${!!v === !!n}" ${off ? "disabled" : ""}`)).join("")}</div>`)}
+          ${!gone && x.warmth && v && k ? range("Warm to cool", clamp(k, ...x.warmth), { min: x.warmth[0], max: x.warmth[1], step: 50, fmt: "white", on: "warmth", data: d, off }) : ""}</div>
+        <div class="row"><p class="sub">${why}</p>${x.by && !gone ? btn("Back to automatic", "lightAuto", d, "mini", off ? "disabled" : "") : ""}</div>
+        <div>${s ? fold(`l:${V.room}:${x.light}`, "What it does by itself", tuLight(x.light, s)) : ""}
+          ${!L.ha_connected ? "" : fold(`why:${V.room}:${x.light}`, x.wants == null ? "Why" : `Why ${x.wants ? `${x.wants}%` : "off"}`, x.trace.map(t => `<div class="item"><div><b>${esc(STAGES[t.stage] || nice(t.stage))}</b><small>${esc(nice(t.note || ""))}</small></div><span>${t.out == null ? "" : t.stage === "darkness" ? `${Math.round(t.out * 100)}% dark` : `${Math.round(t.out)}%`}</span></div>`).join(""))}</div>`,
+        `<span class="chip ${x.by && !gone && !x.hands_off ? "on" : ""}">${tag}</span>`);
+    }
+    const lightGrid = (g) => g.situations.map(s => `<h3 style="margin-top:10px">${s === "away" ? "Nobody in" : s === "room" ? "Someone in the room" : `Someone at ${esc(nice(s.slice(5)).toLowerCase())}`}</h3><table><thead><tr><th style="width:40%"></th>${g.levels.map(v => `<th style="text-align:center">${nice(v)}</th>`).join("")}</tr></thead><tbody>${g.lights.map(l => `<tr><th style="border:0">${esc(nice(l))}</th>${g.levels.map(v => { const p = g.cells[`${s}|${v}`][l]; return `<td class="cell" style="background:${shade(p)};${p > 55 ? "color:#0b0f15" : ""}">${p ? p + "%" : "off"}</td>`; }).join("")}</tr>`).join("")}</tbody></table>`).join("");
     function homeAsks(r, s, me) {
       const g = s.question, out = [];
       if (HOME.added === r.room) out.push(`<div class="note"><b>${esc(r.friendly_name)} is ready</b><p class="sub">Next, bring in what Home Assistant already remembers, usually about 10 days. The states and charts are made from it.</p>${IMPORT()}</div>`);
@@ -502,7 +618,7 @@
         <div class="acts">${btn("Use it", "shape", { ...me, body: { learned: true } }, "go")}${btn("No thanks", "shape", { ...me, body: { dismiss: true } })}</div></div>`);
       return out.join("");
     }
-    const DRY = () => $("status").textContent.includes("Dry run") ? " Dry run is on, so the lights themselves don't change." : "";
+    const DRY = () => V.dry ? " Dry run is on, so the lights themselves don't change." : "";
     DO.say = async (d) => { await api(`rooms/${d.room}/switch`, { mode: d.mode, until: d.until || null }); HOME.pick = null; say(({ auto: "Automatic again.", on: "On.", off: "Off.", alone: "Lantern leaves it alone from now on." })[d.mode] + (d.mode === "alone" ? "" : DRY())); await refresh(); };
     DO.sayAll = async (d) => { const x = await api("house/switch", { mode: d.mode }); say((d.mode === "off" ? "All off." : "All automatic again.") + (x.left_alone.length ? ` ${x.left_alone.map(id => V.rooms.find(r => r.room === id)?.friendly_name || nice(id)).join(" and ")} ${x.left_alone.length > 1 ? "are" : "is"} left alone.` : "") + DRY()); await refresh(); };
     DO.pickState = (d) => { HOME.pick = HOME.pick === d.room ? null : d.room; return refresh(); };
@@ -543,7 +659,7 @@
       return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })}, ${t}`;
     }
 
-    // ---- adding a room
+    // ===================================================================== ADDING A ROOM
     async function areas(live) {
       const h = await api("house/areas").catch(() => ({ available: false, reason: "Couldn't read your areas" }));
       if (!live()) return;
@@ -568,7 +684,7 @@
       NEWROOM = Object.fromEntries(Object.entries(p.lights).map(([g, [e]]) => [e, g]));
       host.innerHTML = `<div class="note stack" style="scroll-margin-top:60px"><div class="field"><div class="fl"><label for="arName">Room name</label></div><div class="fc"><input id="arName" maxlength="40" value="${esc(p.friendly_name)}" placeholder="e.g. Bedroom"></div></div>
         <div><h3>Lights to include</h3>${free.map(e => tick("arLight", e, chosen.has(e))).join("") || `<p class="sub">No free lights here. They may already be in another room.</p>`}</div>
-        <div><h3>How it knows someone's there</h3>${(c.presence || []).map(e => tick("arPres", e, p.presence.includes(e))).join("") || `<p class="sub">No presence or motion sensor found. You can add one later in Setup.</p>`}</div>
+        <div><h3>How it knows someone's there</h3>${(c.presence || []).map(e => tick("arPres", e, p.presence.includes(e))).join("") || `<p class="sub">No presence or motion sensor found. You can add one later on its Sensors page.</p>`}</div>
         ${(c.media || []).length ? `<div><h3>TV and music</h3>${c.media.map(e => tick("arMedia", e, (p.media_sensors || []).includes(e))).join("")}</div>` : ""}
         ${one("arLux", "Light sensor", c.lux || [], p.lux_sensor, (c.lux || []).length > 1 ? "The one that sees the room's own light, away from a lamp or window" : "")}
         <div class="acts">${btn("Add this room", "createRoom", {}, "go")}${btn("Cancel", "cancelRoom")}</div></div>`;
@@ -584,8 +700,8 @@
       if (!Object.keys(lights).length) throw new Error("Tick at least one light.");
       await api("house/rooms", { room: id, friendly_name: name, lights, presence: picked("arPres"), lux_sensor: $("arLux").value || null, media_sensors: picked("arMedia") });
       ENT = null; HOME.added = id;
-      await loadRooms(); setRoom(id); scrollTo(0, 0);
-      await go("home");
+      await loadRooms();
+      location.hash = at(id, "now");
     };
 
     DO.import = async (d, b) => {
@@ -605,98 +721,322 @@
       await refresh();
     };
 
-    // ===================================================================== CHARTS
-    const CH = { range: "day", end: null, year: null, light: "", room: null };
-    const noon = (iso) => new Date(iso + "T12:00:00");
-    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    const dateOf = (s, o = { weekday: "short", day: "numeric", month: "short" }) => noon(s).toLocaleDateString(undefined, o);
-    const pc = (v) => v == null ? "no data" : FMT.pct(v);
-    const dash = (v) => v == null ? "–" : FMT.pct(v);
-    const PLAN = "Planned, if someone's in";
-    const PLAN_SUB = "Worked out with today's settings, so you can see how they would have fitted.";
+    // ===================================================================== SETTINGS: what every page with settings is made of
+    let M = null;  // the house's settings
+    const TU = { hour: null };
+    const lockedBy = (path) => (M.locks || []).find(l => path === l || path.startsWith(l + "."));
+    const patchFrom = (path, v) => path.split(".").reverse().reduce((o, k) => ({ [k]: o }), v);
+    ON.model = async (v, d) => { M = await api("house/model", { patch: patchFrom(d.path, v) }); HOME.strips = {}; say("Saved."); await refresh(); };
+    ON.lock = async (v, d) => { M = await api("house/model", { locks: { [d.path]: v } }); say(v ? "Locked: nothing changes these until you unlock them." : "Unlocked."); await refresh(); };
+    DO.unlock = (d) => ON.lock(false, d);
+    // Every setting of the house goes through here, so a locked one always looks and acts the same
+    function setting(kind, path, label, v, o = {}, opts) {
+      const by = lockedBy(path), extra = by === path ? btn("Unlock", "unlock", { path }, "mini") : o.extra || "";
+      const all = { ...o, on: "model", data: { path }, off: !!by, extra };
+      return kind === "range" ? range(label, v, all) : kind === "toggle" ? toggle(label, v, all) : choice(label, v, opts, all);
+    }
+    const keep = (path, what) => toggle("Keep these as they are", !!lockedBy(path), { on: "lock", data: { path }, help: `Locks ${what}: nothing learned, and no reset, can change them.` });
 
-    async function charts(live) {
-      if (CH.room !== V.room) { CH.room = V.room; CH.light = ""; }
-      const q = new URLSearchParams(CH.light ? { light: CH.light } : {});
-      if (CH.range === "year") { if (CH.year) q.set("year", CH.year); } else { q.set("days", CH.range === "week" ? 7 : 1); if (CH.end) q.set("end", CH.end); }
-      const [d, sum] = await Promise.all([api(roomPath(`charts/${CH.range === "year" ? "year" : "days"}?${q}`)), CH.range === "week" && !CH.light ? api(`datalab/${V.room}`) : null]);
+    // ---- a light's own settings
+    const FOLLOWS = [["natural", "Brightness and colour"], ["brightness_only", "Brightness only"], ["fixed", "One fixed level"], ["switch", "Just on and off"]];
+    function tuLight(name, s) {
+      const p = `rooms.${V.room}.lights.${name}`, r = (k, label, o) => setting("range", `${p}.${k}`, label, s[k], o), dims = !["fixed", "switch"].includes(s.curve);
+      return `<div>${setting("toggle", `${p}.enabled`, "Lantern controls it", s.enabled, { help: "Off, it's left alone." })}
+        ${setting("choice", `${p}.curve`, "Follows", s.curve, {}, FOLLOWS)}
+        ${s.curve === "fixed" ? r("fixed_pct", "Always at", { min: 1, max: 100, fmt: "pct" }) : ""}
+        ${dims ? r("scale", "Share of the curve", { min: .25, max: 2, step: .05, fmt: "share" }) : ""}
+        ${s.curve === "natural" ? r("kelvin_offset", "Colour", { min: -1000, max: 1000, step: 50, fmt: "warm" }) : ""}
+        ${fold(`lm:${V.room}:${name}`, "More", `${dims ? r("offset_pct", "Always add", { min: -50, max: 50, fmt: "signed" }) : ""}
+          ${s.curve !== "switch" ? r("min_pct", "Never below", { min: 0, max: 100, fmt: "pct" }) + r("max_pct", "Never above", { min: 0, max: 100, fmt: "pct" }) : ""}
+          ${setting("choice", `${p}.soft_start`, "Fade in", s.soft_start, {}, [["never", "Never"], ["first_of_day", "The first time each day"], ["always", "Every time"]])}
+          ${s.soft_start === "never" ? "" : setting("choice", `${p}.soft_start_speed`, "Fade speed", s.soft_start_speed, {}, [["fast", "Fast"], ["normal", "Normal"], ["slow", "Slow"], ["sunrise", "Like a sunrise"]])}
+          ${s.lux_gain != null ? r("lux_gain", "Adds at the light sensor", { min: 0, max: Math.max(500, s.lux_gain * 2), fmt: "lux" }) : ""}${keep(p, "this light's settings")}`)}</div>`;
+    }
+    ON.tuIdle = async (v, d) => { await api(`house/rooms/${V.room}/zones/${d.zone}`, { idle_pct: v }, "PATCH"); say("Saved."); await refresh(); };
+
+    const STAGES = { presence: "Who's in", area: "The whole room", darkness: "How dark it is", curve: "The curve", light: "This light", intention: "The state", layers: "Extras", manual: "Changed by hand", clamp: "Limits", pins: "Fixed level", output: "Result" };
+
+    // Hand-written rules, or settings that don't add up: say so wherever settings are shown
+    function modelNote() {
+      const rm = M.model?.rooms[V.room];
+      return !M.model ? `<div class="note bad"><b>These settings don't fit together</b><ul class="sub">${M.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul><p class="sub">Until that's fixed, rooms use simpler rules.</p></div>`
+        : V.room && rm?.engine !== "standard" ? `<div class="note bad"><b>This room uses hand-written rules</b><p class="sub">So the settings here don't apply to it.</p></div>` : "";
+    }
+    const wrap = (id, html = `<p class="sub">Loading…</p>`) => card("", "", html, "", id);
+    const part = async (live, id, paths, draw) => { const got = await Promise.all(paths.map(p => api(p).catch(() => null))); if (live() && $(id)) paint($(id), draw(...got)); };
+
+    // How much light for how dark, as a picture. `now` = how dark it is, 0 to 1
+    function curvePlot({ dark, bright, low, top, shape, now }) {
+      const level = (x) => x <= 0 ? 0 : low + (top - low) * x ** shape;
+      return plot((host, W) => {
+      const L = 40, R = 6, T = 10, H = 150, full = T + H + 36, lg = Math.log10, a = lg(dark) - .5, b = lg(bright) + .5, xs = (lux) => L + (lg(lux) - a) / (b - a) * (W - L - R), ys = (p) => T + (1 - p / 100) * H, svg = canvas(host, W, full, "Brightness by how dark the room is");
+      [0, 50, 100].forEach(p => { el("line", { x1: L, x2: W - R, y1: ys(p), y2: ys(p), stroke: "var(--line)" }, svg); text(svg, L - 6, ys(p) + 4, `${p}%`, "end"); });
+      const at = (lux) => clamp((lg(bright) - lg(lux)) / (lg(bright) - lg(dark)), 0, 1), pts = Array.from({ length: 121 }, (_, i) => 10 ** (a + (b - a) * i / 120));
+      const path = pts.map((lux, i) => `${i ? "L" : "M"}${xs(lux).toFixed(1)} ${ys(level(at(lux))).toFixed(1)}`).join("");
+      el("path", { d: `${path}V${ys(0)}H${L}Z`, fill: "var(--blue)", opacity: .22 }, svg);
+      el("path", { d: path, fill: "none", stroke: "var(--blue)", "stroke-width": 2.5, "stroke-linejoin": "round" }, svg);
+      [[dark, `fully lit below ${FMT.lux(dark)}`, 14], [bright, `no light above ${FMT.lux(bright)}`, 28]].forEach(([lux, label, dy]) => {
+        const x = xs(lux), half = label.length * 3;
+        el("line", { x1: x, x2: x, y1: T, y2: T + H + dy - 10, stroke: "var(--muted)", "stroke-dasharray": "2 3" }, svg);
+        text(svg, clamp(x, L + half, W - R - half), T + H + dy, label, "middle");
+      });
+      if (now != null) {
+        const lux = Math.exp(Math.log(bright) - now * (Math.log(bright) - Math.log(dark))), x = xs(lux), y = ys(level(now)), right = x > W * .6;
+        el("circle", { cx: x, cy: y, r: 6, fill: "var(--text)", stroke: "var(--panel)", "stroke-width": 2 }, svg);
+        text(svg, x + (right ? -11 : 11), clamp(y - 8, 12, T + H - 6), "now", right ? "end" : "start", { style: "fill:var(--text);font-weight:600" });
+      }
+      hover(svg, W, full, (ev, x) => { if (ev) { const lux = 10 ** (a + clamp((x - L) / (W - L - R), 0, 1) * (b - a)); tip(ev, FMT.lux(lux), [[FMT.pct(level(at(lux))), "before the night limit"]]); } });
+    });
+    }
+
+    // ===================================================================== GENERAL › LIGHT LEVEL
+    async function pgLevel(live) {
+      M = await api("house/model");
       if (!live()) return;
-      const last = d.days?.at(-1).date, thisYear = new Date().getFullYear(), latest = d.weeks ? d.year >= thisYear : last >= d.today;
-      CH.shown = d.weeks ? d.year : last;
-      const name = d.weeks ? d.year : CH.range === "day" ? (latest ? "Today" : dateOf(last)) : `${dateOf(d.days[0].date, { day: "numeric", month: "short" })} – ${dateOf(last, { day: "numeric", month: "short" })}`;
-      paint($("page"), `<div class="row"><div class="acts"><div class="seg" role="group" aria-label="How much time">${[["day", "Day"], ["week", "Week"], ["year", "Year"]].map(([k, l]) => btn(l, "chRange", { to: k }, "", `aria-pressed="${CH.range === k}"`)).join("")}</div>
-          <select aria-label="Which light" data-on="chLight">${options([["", "Every light"], ...(room()?.roles || []).map(r => [r, nice(r)])], CH.light)}</select></div>
-          <div class="acts">${btn("‹", "chMove", { by: -1 }, "", `aria-label="Earlier"`)}<b aria-live="polite">${name}</b>${btn("›", "chMove", { by: 1 }, "", `aria-label="Later" ${latest ? "disabled" : ""}`)}</div></div>
-        ${d.weeks ? chYear(d, thisYear) : CH.range === "week" ? chWeek(d, sum) : chDay(d)}`);
+      if (!M.model) return paint($("page"), modelNote());
+      const c = M.model.curve, time = (k, label) => `<input type="time" aria-label="${label}" value="${esc(c[k])}"${hook({ on: "model", data: { path: `curve.${k}` }, off: lockedBy(`curve.${k}`) })}>`;
+      const own = V.rooms.filter(r => { const x = M.model.rooms[r.room]; return x && (x.dark_lux != null || x.bright_lux != null); });
+      paint($("page"), `${card("How much light for how dark", "The darker a room, the brighter its lights.", `${curvePlot({ dark: c.dark_lux, bright: c.bright_lux, low: c.min_pct, top: c.max_pct, shape: c.shape })}
+          <div>${setting("range", "curve.dark_lux", "Fully lit below", c.dark_lux, { min: .5, max: 500, log: true, fmt: "lux" })}
+          ${setting("range", "curve.bright_lux", "No light above", c.bright_lux, { min: 5, max: 5000, log: true, fmt: "lux" })}
+          ${setting("range", "curve.min_pct", "Lowest when on", c.min_pct, { min: 0, max: 100, fmt: "pct" })}
+          ${setting("range", "curve.max_pct", "Brightest", c.max_pct, { min: 0, max: 100, fmt: "pct", help: "In rooms without their own shape of the day" })}
+          ${setting("range", "curve.shape", "Bend", c.shape, { min: .3, max: 3, step: .05, fmt: "shape", help: "Get bright early in the dusk, or late" })}
+          ${setting("choice", "curve.darkness_source", "Judge darkness by", c.darkness_source, {}, [["ambient", "The light sensor"], ["sun", "The sun only"]])}</div>
+          ${own.length ? `<p class="sub">${esc(own.map(r => r.friendly_name).join(" and "))} ${own.length > 1 ? "have their" : "has its"} own points for fully lit and no light, set on ${own.length > 1 ? "their" : "its"} Sensors page.</p>` : ""}`)}
+        ${card("Night", "No room goes brighter than this at night, by itself.", `<div>${field("Night is", () => `${time("night_from", "Night starts")} to ${time("night_to", "Night ends")}`)}
+          ${setting("range", "curve.night_max_pct", "At most, at night", c.night_max_pct, { min: 0, max: 100, fmt: "pct" })}
+          ${setting("range", "curve.wind_down_min", "Easing down before", c.wind_down_min, { min: 0, max: 300, step: 15, fmt: "min" })}
+          ${setting("range", "curve.wake_up_min", "Easing up after", c.wake_up_min, { min: 0, max: 180, step: 15, fmt: "min" })}</div>`)}
+        ${card("Lock", "", keep("curve", "everything on this page"))}`);
     }
-    DO.chRange = (d) => { CH.range = d.to; return refresh(); };
-    ON.chLight = (v) => { CH.light = v; return refresh(); };
-    DO.chMove = (d) => {
-      if (CH.range === "year") CH.year = CH.shown + +d.by;
-      else { const t = noon(CH.shown); t.setDate(t.getDate() + d.by * (CH.range === "week" ? 7 : 1)); CH.end = iso(t) >= iso(new Date()) ? null : iso(t); }
-      return refresh();
+    // ===================================================================== GENERAL › YEAR
+    const LIFT = [["winter_boost_max_pct", "Winter days, brighter by up to", 1, "plus"], ["winter_kelvin_shift", "Winter days, cooler by up to", 50, "kelvin"], ["winter_earlier_max_min", "Winter evenings, earlier by up to", 5, "min"], ["summer_later_max_min", "Summer evenings, later by up to", 5, "min"]];
+    function tuYear(y) {
+      if (!y?.located) return `<h2>The sun and the seasons</h2><p class="sub">Needs your home's location. Connect Home Assistant and it's filled in.</p>`;
+      const n = y.now || {}, t = n.day || {}, c = y.config || {}, locks = new Set(y.locks || []), lim = y.limits || {}, max = Math.max(1, ...y.hourly_elev.flat()), at = y.days.findIndex(d => d.date === t.date);
+      const lift = (k, o) => ({ on: "lift", data: { key: k }, off: locks.has(k), ...o }), months = () => ["Jan", "Apr", "Jul", "Oct"].map((_, k) => [k * 91, monthName(k * 3), k ? "middle" : "start"]);
+      return `<h2>The sun and the seasons</h2><p class="sub">The sun for every hour of the year where you live. The line is today: up at ${t.sunrise ?? "–"}, down at ${t.sunset ?? "–"}, ${t.day_hours} hours of daylight.</p>
+        ${heat({ cols: y.days.length, cell: 9, label: "Height of the sun for every hour of the year", mark: at, x: MONTHS(y.days.map(d => d.date)), val: (d, h) => y.hourly_elev[d][h], shade: (e) => e <= 0 ? "var(--off)" : blue(Math.max(1, Math.round(e / max * 12)) / 12),
+          tip: (d, h) => { const x = y.days[d]; return [`${dateOf(x.date, { day: "numeric", month: "short" })}, ${hm(h * 60 + 30)}`, [[y.hourly_elev[d][h] > 0 ? `${Math.round(y.hourly_elev[d][h])}° up` : "Below the horizon", "sun"], [`${x.sunrise ?? "–"} – ${x.sunset ?? "–"}`, "daylight"], [`+${x.boost_pct}%`, "daytime lift"], [`${x.evening_shift_min > 0 ? "+" : ""}${x.evening_shift_min} min`, "evening"]]]; } })}
+        <div class="key"><span><i style="background:var(--off)"></i>Sun down</span><span>Low<i class="ramp"></i>High</span></div>
+        ${toggle("Follow the seasons", c.enabled, lift("enabled", { help: `Today that means +${n.boost_pct}% in the daytime and evenings ${n.evening_shift_min === 0 ? "at their usual time" : `${Math.abs(n.evening_shift_min)} minutes ${n.evening_shift_min > 0 ? "later" : "earlier"}`}.` }))}
+        ${LIFT.map(([k, label, step, fmt]) => range(label, c[k], lift(k, { min: (lim[k] || [0])[0], max: (lim[k] || [0, 100])[1], step, fmt }))).join("")}
+        ${fold("year-more", "More", `${range("Follow the sunset by", (c.summer_shift_factor || 0) * 100, lift("summer_shift_factor", { min: 0, max: ((lim.summer_shift_factor || [0, 1])[1]) * 100, step: 5, fmt: "pct", help: "How much of the change in sunset moves your evening" }))}
+          ${field("Daytime is", () => `<input type="time" aria-label="Daytime starts" value="${c.day_start}"${hook(lift("day_start"))}> to <input type="time" aria-label="Daytime ends" value="${c.day_end}"${hook(lift("day_end"))}>`)}
+          ${bands({ label: "Seasonal changes through the year", now: at, x: months, title: (i) => dateOf(y.days[i].date, { day: "numeric", month: "long" }), rows: [
+            { name: "Daytime, brighter by", vals: y.days.map(d => d.boost_pct), fmt: (v) => `${Math.round(v)}%` },
+            { name: "Evening, minutes later (or earlier)", vals: y.days.map(d => d.evening_shift_min), min: Math.min(0, ...y.days.map(d => d.evening_shift_min)), fmt: (v) => `${Math.round(v)}` }] })}
+          ${toggle("Keep these as they are", locks.size > 0, { on: "liftLock", help: "Locks the seasonal settings: nothing learned, and no reset, can change them." })}
+          <div class="acts">${btn("Back to the defaults", "liftReset")}</div>`)}`;
+    }
+    ON.lift = async (v, d) => { await api("house/seasonal", { values: { [d.key]: d.key === "summer_shift_factor" ? v / 100 : v } }); HOME.strips = {}; say("Saved."); await refresh(); };
+    ON.liftLock = async (v) => { await api("house/seasonal", { locks: Object.fromEntries(["enabled", "day_start", "day_end", "summer_shift_factor", ...LIFT.map(l => l[0])].map(k => [k, v])) }); say(v ? "Locked." : "Unlocked."); await refresh(); };
+    DO.liftReset = async () => { await api("house/seasonal", { reset: true }); say("Back to the defaults."); await refresh(); };
+
+    async function pgYear(live) { const y = await api("house/year"); if (live()) paint($("page"), wrap("tYear", tuYear(y))); }
+
+    // ===================================================================== A ROOM › DAY
+    async function pgDay(live) {
+      const [d, m] = await Promise.all([api(roomPath("day")), api("house/model")]);
+      if (!live()) return;
+      M = m;
+      paint($("page"), M.model?.rooms[V.room] ? modelNote() + tuDay(d) : modelNote());
+    }
+    function tuDay(d) {
+      const vals = d.rhythm || Array(24).fill(d.flat), L = d.learned, own = !!d.rhythm, n = d.night, c = M.model.curve, h = TU.hour, lock = !!lockedBy(`rooms.${V.room}.rhythm`);
+      TU.vals = vals;
+      const same = own && L.ok && L.shape.every((v, i) => v === d.rhythm[i]);
+      return `<section class="card"><div class="row"><h2>The shape of the day</h2><span class="chip">${same ? "Learned from this room" : own ? "Set by you" : "Flat"}</span></div>
+        <p class="sub">The brightest this room goes at each hour, however dark it is. ${own ? "Tap an hour to change it." : `Right now it's ${FMT.pct(d.flat)} at any hour. Tap one to change it${L.ok ? ", or use what was learned." : "."}`}</p>
+        <div><div class="bars" role="group" aria-label="Brightest by hour">${vals.map((v, i) => `<button data-do="tuHour" data-h="${i}" aria-pressed="${h === i}" aria-label="${hm(i * 60)}: ${FMT.pct(v)}" data-tip="${esc(JSON.stringify([`${hm(i * 60)}–${hm(i * 60 + 60)}`, [FMT.pct(v), "at most"], ...(L.hours?.[i] != null ? [[FMT.pct(L.hours[i]), "usually, in your history"]] : [])]))}"><i style="height:${v}%;background:${shade(v)}"></i></button>`).join("")}</div>
+          <div class="ticks">${[0, 6, 12, 18].map(x => `<span>${hm(x * 60)}</span>`).join("")}</div></div>
+        ${h == null ? "" : range(`${hm(h * 60)}–${hm(h * 60 + 60)}`, vals[h], { min: 1, max: 100, fmt: "pct", on: "tuHour", data: { h }, off: lock })}
+        <div class="acts">${L.ok && !same ? btn("Use what was learned", "tuDay", { body: { learned: true } }, "go") : ""}${own ? btn("Flat again", "tuDay", { body: { flat: true } }) : ""}</div>
+        <p class="sub">${L.ok ? `Learned from ${many(L.days, "evening")} when someone was in and it was dark.${L.by_machine ? " Something automatic, probably Adaptive Lighting, set a good part of those levels." : ""}` : "Lantern can learn this from the room once it has at least three days of history with someone in after dark."}</p>
+        ${n.learned && (n.learned.from !== n.from || n.learned.to !== n.to) ? `<div class="note row"><span>On weekdays this room usually sleeps ${n.learned.from} to ${n.learned.to}, going by ${many(n.learned.nights, "night")}. Night is ${n.from} to ${n.to} now.</span>${btn("Use these times in every room", "tuDay", { body: { night: true } }, "mini")}</div>` : ""}
+        <p class="sub">At night, ${n.from} to ${n.to}, no room goes above ${FMT.pct(c.night_max_pct)}. That's set in <a href="${at(null, "level")}">General › Light level</a>.</p></section>
+        ${card("A typical day here", "", bands({ label: "Sun, room light, your usual lights and Lantern's plan through a day", now: d.now_minute / 15, x: DAY_X(15), title: (i) => d.points[i].t, rows: [
+          { name: "Sun above the horizon", vals: d.points.map(p => p.sun_elev == null ? null : Math.max(0, p.sun_elev)), max: Math.max(10, Math.ceil(Math.max(0, ...d.points.map(p => p.sun_elev || 0)) / 10) * 10), fmt: (v) => `${Math.round(v)}°`, none: "Needs your home's location" },
+          { name: "Room light", vals: d.points.map(p => p.lux), log: true, max: 10 ** Math.max(1, Math.ceil(Math.log10(Math.max(1, ...d.points.map(p => p.lux || 1))))), min: 0, fmt: (v) => FMT.lux(v).replace(" lx", "") + " lx" },
+          { name: "Your lights, usually", vals: d.points.map(p => p.usual), max: 100, fmt: FMT.pct },
+          { name: "Lantern, with someone in", vals: d.points.map(p => p.light), max: 100, fmt: FMT.pct }] }))}`;
+    }
+    DO.tuHour = (d) => { TU.hour = TU.hour === +d.h ? null : +d.h; return refresh(); };
+    ON.tuHour = async (v, d) => { await api(roomPath("day"), { rhythm: TU.vals.map((x, i) => i === +d.h ? v : x) }); HOME.strips = {}; say("Saved."); await refresh(); };
+    DO.tuDay = async (d) => { await api(roomPath("day"), JSON.parse(d.body)); HOME.strips = {}; TU.hour = null; say("Saved."); await refresh(); };
+
+    const SETUP = { struct: null, read: null, sel: new Set() };
+    let ENT = null;
+    const entities = async () => ENT ||= await api("house/entities");
+    const entName = (e) => ["lights", "presence", "lux", "media"].map(k => (ENT?.[k] || []).find(x => x.entity_id === e)).find(Boolean)?.name || e;
+    const addFrom = (label, list, on, data) => `<select aria-label="${esc(label)}" data-on="${on}"${dat(data)}>${options([["", `+ ${label}`], ...list.map(x => [x.entity_id, x.name === x.entity_id ? x.name : `${x.name} (${x.entity_id})`])], "")}</select>`;
+    const house = async (path, body, method, msg = "Saved.") => { await api(`house/rooms/${V.room}${path}`, body, method); ENT = null; HOME.strips = {}; await loadRooms(); say(msg); await refresh(); };
+    const zonesOf = (raw) => Object.entries(raw.presence?.zones || {});
+
+    ON.suPatch = async (v, d) => { await house("", { [d.key]: d.key === "clear_delay_seconds" ? Math.round(v * 60) : v }, "PATCH"); if (d.key === "friendly_name") await go(); };
+    DO.suZoneAdd = async () => { const name = slug(await ask("What do you call this part of the room?", { input: true, placeholder: "e.g. desk", ok: "Add" })); if (name) await house("/zones", { name }, "POST", "Added."); };
+    DO.suZoneDel = async (d) => { if (await ask(`Delete ${nice(d.zone)}?\n\nIts lights go back to the room in general.`, { ok: "Delete", bad: true })) await house(`/zones/${d.zone}`, null, "DELETE", "Deleted."); };
+    DO.suRemove = async (d) => { if (!await ask(`Remove ${d.name}?\n\nLantern lets go of its lights, exactly as they are. History and settings are kept, so adding it back later picks up where it left off.`, { ok: "Remove", bad: true })) return; await api(`house/rooms/${V.room}`, null, "DELETE"); ENT = null; await loadRooms(); say("Removed."); location.hash = at(null, "overview"); };
+
+    // ===================================================================== A ROOM › SENSORS
+    async function pgSensors(live, quiet) {
+      const [st, read, m, now] = await Promise.all([api("house/structure"), api(roomPath("readings")).catch(() => null), api("house/model"), api(roomPath("state")).catch(() => null), entities()]);
+      if (!live()) return;
+      M = m; SETUP.struct = st; SETUP.read = read;
+      if (!quiet || !$("sMain")) paint($("page"), `<div id="sMain" class="stack"></div>${wrap("tLux")}`);
+      paint($("sMain"), modelNote() + suSensors(st.rooms[V.room], now?.inputs?.darkness));
+      if (M.model) await Promise.all([part(live, "sHabit", [`house/curve/suggest/${V.room}`], habitNote), part(live, "tLux", [`flint/${V.room}/lux`], tuLux)]); else $("tLux").hidden = true;
+    }
+    function suSensors(raw, dark) {
+      const pres = raw.presence?.sensors || [], zones = zonesOf(raw), media = raw.media_sensors || [], used = new Set([...pres, ...zones.flatMap(([, x]) => x.presence || [])]), free = (ENT.presence || []).filter(x => !used.has(x.entity_id));
+      const lux = ENT.lux || [], pick = (cur, list) => [...(cur && !list.some(x => x.entity_id === cur) ? [[cur, `${cur} (not found)`]] : []), ...list.map(x => [x.entity_id, x.name])];
+      const main = lux.filter(x => !x.summary || x.entity_id === raw.lux_sensor), peaks = lux.filter(x => x.summary === "peak" || x.entity_id === raw.lux_peak_sensor);
+      const rows = (list, where) => list.map(e => `<div class="item"><div><b>${esc(entName(e))}</b>${entName(e) === e ? "" : `<small>${esc(e)}</small>`}</div><div class="acts" style="flex:none">${suNow(e)}${btn("✕", "suSensorDel", { where, e }, "mini", `aria-label="Remove ${esc(entName(e))}"`)}</div></div>`).join("");
+      const c = M.model?.curve, rm = M.model?.rooms[V.room];
+      return `${card("Who's in", "Any of these means someone is in the room.", `<div>${rows(pres, "room")}</div><div class="acts">${addFrom("Add a sensor", free, "suSensorAdd", { where: "room" })}</div>
+          ${field("Counts as empty after", (id) => `<input type="number" id="${id}" min="0" max="60" step="0.5" style="width:90px" value="${(raw.presence?.clear_delay_seconds ?? 180) / 60}"${hook({ on: "suPatch", data: { key: "clear_delay_seconds" } })}> minutes`)}`)}
+        ${zones.map(([z, x]) => card(esc(nice(z)), `A spot in the room, with ${many((x.lights || []).length, "light")} of its own.`, `<div>${rows(x.presence || [], z)}</div><div class="acts">${addFrom("Add a sensor", free, "suSensorAdd", { where: z })}</div>
+          <div>${choice("Its lights come on", x.mode || "join", [["join", "With the room"], ["own", "Only when someone's right there"]], { on: "suZoneMode", data: { zone: z } })}
+          ${x.mode === "own" ? range("With someone elsewhere in the room", x.idle_pct ?? 0, { min: 0, max: 100, fmt: "lit", on: "tuIdle", data: { zone: z } }) : ""}</div>`, btn("Delete", "suZoneDel", { zone: z }, "bad mini"))).join("")}
+        ${card("Spots in the room", "A spot is a part of the room, such as the sofa or a desk. Give it its own sensor, and its lights can follow just that spot. Choose its lights on the Lights page.", `<div class="acts">${btn("Add a spot", "suZoneAdd")}</div>`)}
+        ${card("How bright it is", "One light sensor. Lantern works out the rest.", `<div>${choice("Light sensor", raw.lux_sensor, [["", "None: go by the sun"], ...pick(raw.lux_sensor, main)], { on: "suPatch", data: { key: "lux_sensor" } })}
+          ${peaks.length || raw.lux_peak_sensor ? choice("Highest in 24 hours", raw.lux_peak_sensor, [["", "Worked out from the sensor above"], ...pick(raw.lux_peak_sensor, peaks)], { on: "suPatch", data: { key: "lux_peak_sensor" } }) : ""}</div>${suLight()}
+          ${rm ? `<h3>How much light that gives</h3>${curvePlot({ dark: rm.dark_lux ?? c.dark_lux, bright: rm.bright_lux ?? c.bright_lux, low: Math.min(c.min_pct, topNow(rm, c)), top: topNow(rm, c), shape: c.shape, now: dark })}<div id="sHabit"></div>` : ""}`)}
+        ${card("TV and music", "Lantern notices when something is playing, and tells states apart by it.", `<div>${rows(media, "media")}</div><div class="acts">${addFrom("Add a TV or player", (ENT.media || []).filter(x => !media.includes(x.entity_id)), "suSensorAdd", { where: "media" })}</div>`)}`;
+    }
+    const topNow = (rm, c) => rm.rhythm ? rm.rhythm[new Date().getHours()] : c.max_pct;
+    function habitNote(s) {
+      const c = M.model.curve, rm = M.model.rooms[V.room], own = rm && (rm.dark_lux != null || rm.bright_lux != null);
+      return `${s?.enough_data && !own && (Math.abs(s.dark_lux - c.dark_lux) > .5 || Math.abs(s.bright_lux - c.bright_lux) > .5) ? `<div class="note"><b>Your own habits here suggest ${FMT.lux(s.dark_lux)} and ${FMT.lux(s.bright_lux)}</b><p class="sub">${esc(s.note)}</p>${btn("Use those in this room", "suPoints", { dark: s.dark_lux, bright: s.bright_lux }, "go")}</div>` : ""}`;
+    }
+    function suNow(entity) {
+      const r = SETUP.read, e = r && [...r.people.sensors, ...Object.values(r.people.zones).flatMap(z => z.sensors), ...r.media.devices].find(x => x.entity === entity);
+      const word = !r ? "" : !r.connected ? "not connected" : !e?.ok ? "not reporting" : entity.startsWith("binary_sensor.") ? (e.state === "on" ? "someone here" : "clear") : e.state;
+      return `<span class="dot sub" style="--c:var(${!r?.connected ? "--muted" : !e?.ok ? "--bad" : ["on", "playing"].includes(e.state) ? "--ok" : "--muted"})">${esc(word)}</span>`;
+    }
+    function suLight() {
+      const L = SETUP.read?.light;
+      if (!L || !SETUP.read.connected) return `<p class="sub">Not connected to Home Assistant, so there's nothing to read.</p>`;
+      const o = L.outlook, d = L.last_day, p = L.points, sky = (as) => o.sky === "as now" ? ", if the sky stays like this" : as, lines = [];
+      if (!L.sensor) lines.push("With no light sensor, Lantern goes by the height of the sun.");
+      else if (!L.ok) lines.push(`${esc(L.sensor.name)} isn't reporting, so Lantern is going by the sun for now.`);
+      else if (L.daylight != null && L.lux - L.daylight >= 1) lines.push(L.daylight < 1 ? "That's all from your lamps." : `Without your lamps it would be about ${FMT.lux(L.daylight)}.`);
+      if (o?.needs_light_from) lines.push(`Bright enough until about ${o.needs_light_from}${sky("")}.`);
+      if (o?.bright_from) lines.push(`Bright enough from about ${o.bright_from}${sky(" on a typical day")}.`);
+      if (d?.high != null) lines.push(`Last ${d.hours >= 23.5 ? "24 hours" : `${Math.max(1, Math.round(d.hours))} h on record`}: ${d.low != null && d.low !== d.high ? `${FMT.lux(d.low)} to ` : d.low == null ? "up to " : ""}${FMT.lux(d.high)}${d.high_from === "your sensor" ? " (highest from your own sensor)" : ""}.`);
+      return `<div class="note"><b>${esc(nice(L.word) || "–")}${L.ok ? `, ${FMT.lux(L.lux)}` : ""}</b>${lines.map(x => `<p class="sub">${x}</p>`).join("")}</div>
+        ${L.suggest ? `<div class="note warn"><b>This sensor never gets that bright</b><p class="sub">In ${many(L.seen.days, "day")} it never read more than ${FMT.lux(L.seen.brightest)} of daylight, so ${FMT.lux(p.bright_lux)} would never count as bright enough and the lights would stay on all day.</p>${btn(`Use ${FMT.lux(L.suggest.bright_lux)} here`, "suPoints", { dark: L.suggest.dark_lux, bright: L.suggest.bright_lux }, "go")}</div>` : ""}
+        ${p ? fold("points", `Dark at ${FMT.lux(p.dark_lux)}, bright enough at ${FMT.lux(p.bright_lux)}${p.own ? " (this room only)" : ""}`, `<div><p class="sub">Every room uses the curve's points unless you give it its own here.</p>
+          ${field("Dark at", (id) => `<input id="${id}" name="dark" type="number" min="0.1" step="any" value="${p.dark_lux}"> lx`)}${field("Bright enough at", (id) => `<input id="${id}" name="bright" type="number" min="0.2" step="any" value="${p.bright_lux}"> lx`)}
+          <div class="acts">${btn("Save for this room", "suPoints")}${p.own ? btn("Same as the house", "suPoints", { house: 1 }) : ""}</div></div>`) : ""}`;
+    }
+    DO.suPoints = async (d, b) => {
+      const at = `rooms.${V.room}.`, box = b.closest("details"), dark = +(d.dark ?? box?.querySelector("[name=dark]").value), bright = +(d.bright ?? box?.querySelector("[name=bright]").value);
+      await api("house/model", d.house ? { reset_paths: [at + "dark_lux", at + "bright_lux"] } : { patch: { rooms: { [V.room]: { dark_lux: dark, bright_lux: bright } } } });
+      HOME.strips = {}; say("Saved."); await refresh();
     };
-    const chTiles = (s) => `<div class="facts tiles">${[[s.on_hours == null ? "–" : `${s.on_hours} h`, "with a light on"], [s.here_hours == null ? "–" : `${s.here_hours} h`, "with someone in"],
-      [s.gap == null ? "–" : s.gap === 0 ? "On plan" : `${Math.abs(s.gap)} ${s.gap > 0 ? "brighter" : "dimmer"}`, s.gap ? "points, next to the plan" : "while someone's in"], [s.changes, s.changes === 1 ? "change by hand" : "changes by hand"]].map(([b, l]) => `<div><b>${esc(b)}</b><small>${esc(l)}</small></div>`).join("")}</div>`;
-    const NOTHING = `<div class="note"><b>Nothing recorded for this time</b><p class="sub">Home Assistant usually remembers about 10 days, which Lantern can bring in.</p>${IMPORT()}</div>`;
+    function sensorList(where, change) {
+      const raw = SETUP.struct.rooms[V.room];
+      if (where === "media") return house("", { media_sensors: change(raw.media_sensors || []) }, "PATCH");
+      if (where === "room") return house("", { presence: change(raw.presence?.sensors || []) }, "PATCH");
+      return house(`/zones/${where}`, { presence: change(raw.presence.zones[where].presence || []) }, "PATCH");
+    }
+    ON.suSensorAdd = (v, d) => v && sensorList(d.where, l => [...l, v]);
+    DO.suSensorDel = (d) => sensorList(d.where, l => l.filter(x => x !== d.e));
+    ON.suZoneMode = (v, d) => house(`/zones/${d.zone}`, { mode: v }, "PATCH");
 
-    function chDay(d) {
-      const x = d.days[0], step = d.step, none = x.actual.every(v => v == null), today = x.date === d.today, t = new Date(), now = today ? t.getHours() * 60 + t.getMinutes() : null;
-      const list = x.lights.length ? x.lights : [{ light: CH.light, actual: x.actual, plan: x.plan }], sun = { rise: x.sunrise, set: x.sunset };
-      const near = (i, light) => x.changes.filter(c => c.role === light && Math.abs(c.minute - i * step) <= 15).map(c => [`${c.from}% → ${c.to}%`, `at ${hm(c.minute)}, by ${c.who}`]);
-      const extra = [{ name: "Someone in", quiet: true, vals: x.occupied, shade: (v) => v == null ? "none" : v ? "var(--muted)" : "var(--off)", say: (v) => v == null ? "no data" : v ? "yes" : "no" },
-        ...(x.lux.some(v => v != null) ? [{ name: "Room light", quiet: true, vals: x.lux, shade: logShade, say: (v) => v == null ? "no data" : FMT.lux(v) }] : []),
-        ...(x.intentions.length ? [{ name: "State", quiet: true, vals: x.plan.map((_, i) => x.intentions.find(n => n.from <= i * step && i * step < n.to)?.name ?? null), shade: (v) => v == null ? "none" : "var(--muted)", say: (v) => v ?? "none" }] : [])];
-      const did = [...list.map(l => ({ name: nice(l.light), vals: l.actual, marks: x.changes.filter(c => c.role === l.light).map(c => c.minute), light: l })), ...extra];
-      const plan = list.map(l => ({ name: nice(l.light), vals: l.plan }));
-      const rows = x.plan.map((_, i) => i).filter(i => i * step % 30 === 0);
-      return `${none ? NOTHING : chTiles(d.stats)}
-        ${none ? "" : card("What happened", today && d.last ? `Recorded up to ${d.last.slice(11)}. It catches up every hour.` : "", strips({ rows: did, step, now, ...sun, label: "What each light did through the day",
-          tip: (i, k) => did[k].light ? [[pc(did[k].vals[i]), did[k].name], [pc(did[k].light.plan[i]), "planned"], ...near(i, did[k].light.light)] : [[did[k].say(did[k].vals[i]), did[k].name.toLowerCase()]] })
-          + KEY.replace("</div>", `${x.changes.length ? `<span><i style="background:var(--text);border-radius:50%;width:9px;height:9px;vertical-align:0"></i>Changed by hand</span>` : ""}</div>`))}
-        ${card(PLAN, PLAN_SUB, strips({ rows: plan, step, now, ...sun, label: "What each light was planned to do", tip: (i, k) => [[pc(plan[k].vals[i]), plan[k].name]] }) + KEY_PLAN
-          + table("ch-day", ["Time", ...list.map(l => `${nice(l.light)}: happened / planned`), "Someone in", "Room light"], rows.map(i => [hm(i * step), ...list.map(l => `${dash(l.actual[i])} / ${dash(l.plan[i])}`), x.occupied[i] == null ? "–" : x.occupied[i] ? "yes" : "no", FMT.lux(x.lux[i])])))}`;
+    // ---- daylight and lamps
+    function tuLux(m) {
+      if (!m) return `<h2>Daylight and your lamps</h2><p class="sub">Couldn't work this out just now.</p>`;
+      const s = m.sensor || {}, L = m.lamps || {}, day = m.daylight || {}, ap = m.applied || {}, can = L.ok || day.ok, lamps = Object.keys(m.configured_gains || {});
+      const said = (r) => { const g = L.ok ? L.gains[r] : null, pair = (L.together || []).find(t => t.lights.includes(r)); return g != null ? FMT.lux(g) : pair ? `only together with ${pair.lights.filter(x => x !== r).map(nice).join(", ")}` : "not known yet"; };
+      const top = 10 ** Math.ceil(Math.log10(Math.max(10, ...(m.scatter || []).map(p => p.lux), ...(m.curve || []).map(c => c.bright))));
+      return `<div class="row"><h2>Daylight and your lamps</h2>${can ? btn("Use what was learned", "tuLux", {}, "go") : ""}</div>
+        <p class="sub">The light sensor sees your lamps as well as the daylight. From past nights Lantern learns what each lamp adds, so it can take that off, and from past days how much daylight this room gets, for when the sensor drops out.</p>
+        ${s.entity ? "" : `<div class="note">This room has no light sensor, so Lantern goes by the sun.</div>`}
+        ${s.longest_flat_hours >= 6 && s.entity ? `<div class="note warn">The sensor was stuck on one value for ${Math.round(s.longest_flat_hours)} hours at one point.</div>` : ""}
+        <div>${lamps.map(r => `<div class="item"><div><b>${esc(nice(r))}</b><small>Learned: ${esc(said(r))}</small></div><small>${ap.gains?.[r] != null ? `in use: ${FMT.lux(ap.gains[r])}` : "not in use"}</small></div>`).join("")}</div>
+        ${L.ok ? "" : `<p class="sub">${esc(nice(L.reason || "not enough history yet"))}</p>`}
+        ${day.ok && (m.scatter || []).length ? `<h3>Daylight in this room by the height of the sun</h3>${plot((host, W) => {
+          const l = 46, R = 6, T = 8, H = 170, full = T + H + 20, dec = Math.log10(top), xs = (e) => l + Math.min(e, 62) / 62 * (W - l - R), ys = (v) => T + (1 - Math.log10(Math.max(1, v)) / dec) * H, svg = canvas(host, W, full, "Indoor daylight by sun height");
+          for (let k = 0; k <= dec; k++) { el("line", { x1: l, x2: W - R, y1: ys(10 ** k), y2: ys(10 ** k), stroke: "var(--line)" }, svg); text(svg, l - 6, ys(10 ** k) + 4, 10 ** k >= 1000 ? `${10 ** (k - 3)}k lx` : `${10 ** k} lx`, "end"); }
+          [0, 15, 30, 45, 60].forEach(e => text(svg, xs(e), full - 3, `${e}°`, "middle"));
+          const c = m.curve || [], line = (key) => c.map(p => `${xs(p.sun).toFixed(1)} ${ys(p[key]).toFixed(1)}`);
+          if (c.length) el("path", { d: `M${line("bright").join("L")}L${line("cloudy").reverse().join("L")}Z`, fill: "var(--blue)", opacity: .22 }, svg);
+          m.scatter.forEach(p => el("circle", { cx: xs(p.sun), cy: ys(p.lux), r: 2.2, fill: "var(--blue-hi)", opacity: .45 }, svg));
+          if (c.length) { el("path", { d: `M${line("lux").join("L")}`, fill: "none", stroke: "var(--blue)", "stroke-width": 2.5 }, svg); hover(svg, W, full, (ev, x) => { if (!ev) return; const e = clamp((x - l) / (W - l - R) * 62, 0, 62), p = c.reduce((a, b) => Math.abs(b.sun - e) < Math.abs(a.sun - e) ? b : a); tip(ev, `Sun ${Math.round(p.sun)}° up`, [[FMT.lux(p.lux), "on a typical day"], [`${FMT.lux(p.cloudy)} – ${FMT.lux(p.bright)}`, "cloudy to clear"]]); }); }
+        })}<div class="key"><span><i style="background:var(--blue-hi);border-radius:50%;width:8px;height:8px;vertical-align:0"></i>Your history</span><span><i style="background:var(--blue);height:3px;vertical-align:3px"></i>Typical day</span><span><i style="background:var(--blue);opacity:.35"></i>Cloudy to clear</span></div>` : ""}
+        ${day.ok ? "" : `<p class="sub">${esc(nice(day.reason || ""))}</p>`}`;
+    }
+    DO.tuLux = async () => { M = await api(`flint/${V.room}/lux/apply`, null, "POST"); say("Saved."); await refresh(); };
+
+    // ---- which lights are in the room, and which spot each belongs to
+    function suLights(raw) {
+      const bulbs = raw.bulbs || {}, zones = zonesOf(raw), owner = {}, taken = new Set(Object.values(bulbs).flat()), sel = SETUP.sel;
+      zones.forEach(([z, x]) => (x.lights || []).forEach(l => owner[l] = z));
+      const dbl = SETUP.struct.left_alone?.[V.room], names = (l) => l.map(x => esc(nice(x))).join(", "), one = dbl && Object.keys(dbl.groups).length === 1;
+      const where = [["room", "The whole room"], ...zones.map(([z]) => [z, nice(z)])], free = (ENT.lights || []).filter(x => !taken.has(x.entity_id) && !x.room);
+      return card("Which lights are in this room", `${zones.length ? "Choose the spot each one belongs to. " : ""}Tick two or more to merge bulbs that should always act as one.`, `${dbl ? `<div class="note"><b>${many(Object.keys(dbl.groups).length, "group")} left alone</b><p class="sub">${one ? "It repeats" : "They repeat"} lights that are here already, so Lantern sets those lights and not the ${one ? "group" : "groups"}.${dbl.missing.length ? ` But ${dbl.missing.map(e => esc(entName(e))).join(" and ")} can only be reached through a group, so Lantern doesn't set ${dbl.missing.length > 1 ? "them" : "it"} yet.` : ""}</p><div class="acts">${btn(`Take the ${one ? "group" : "groups"} out${dbl.missing.length ? ` and add ${dbl.missing.length > 1 ? "those lights" : "that light"}` : ""}`, "suUngroup", {}, "go")}</div></div>` : ""}<div>${Object.keys(bulbs).map(g => `<div class="item" style="flex-wrap:wrap"><label class="acts" style="flex:1 1 200px;flex-wrap:nowrap"><input type="checkbox" ${sel.has(g) ? "checked" : ""} data-on="suSel"${dat({ g })}><span style="min-width:0"><b>${esc(nice(g))}</b><small>${dbl?.groups[g] ? `Left alone: the same as ${names(dbl.groups[g])}` : bulbs[g].map(e => esc(entName(e))).join(", ")}</small></span></label>
+          <div class="acts">${zones.length ? `<select aria-label="Where ${esc(nice(g))} belongs" data-on="suMove"${dat({ g })}>${options(where, owner[g] || "room")}</select>` : ""}${bulbs[g].length > 1 ? btn("Split", "suSplit", { g }, "mini") : ""}${btn("Remove", "suLightDel", { g }, "bad mini")}</div></div>`).join("")}</div>
+        <div class="acts">${addFrom("Add a light", free, "suLightAdd")}${btn(`Merge ${sel.size > 1 ? sel.size : "the ticked ones"}`, "suMerge", {}, "", sel.size < 2 ? "disabled" : "")}</div>`);
+    }
+    ON.suSel = (v, d) => { SETUP.sel[v ? "add" : "delete"](d.g); return refresh(); };
+    ON.suMove = (v, d) => house("/lights/move", { light: d.g, zone: v }, "POST", "Moved.");
+    ON.suLightAdd = (v) => v && house("/lights", { entity: v, zone: "room" }, "POST", "Added.");
+    DO.suUngroup = () => house("/lights/ungroup", null, "POST", "Done. Every bulb is set once now.");
+    DO.suSplit = (d) => house(`/lights/${d.g}/split`, null, "POST", "Split.");
+    DO.suLightDel = async (d) => { if (await ask(`Remove ${nice(d.g)} from this room?\n\nThe light itself is left alone.`, { ok: "Remove", bad: true })) await house(`/lights/${d.g}`, null, "DELETE", "Removed."); };
+    DO.suMerge = async () => { const groups = [...SETUP.sel], name = slug(await ask(`Merge ${groups.map(nice).join(", ")} into one light called:`, { input: true, value: nice(groups[0]), ok: "Merge" })); if (name) { SETUP.sel.clear(); await house("/lights/merge", { groups, name }, "POST", "Merged."); } };
+
+    // ===================================================================== A ROOM › SETTINGS
+    async function pgRoom(live) {
+      const [st, s] = await Promise.all([api("house/structure"), api(`datalab/${V.room}`)]);
+      if (!live()) return;
+      const raw = st.rooms[V.room], ctl = st.controls?.[V.room], name = raw.friendly_name || V.room;
+      paint($("page"), `${card("Name", "", field("Called", (id) => `<input id="${id}" maxlength="40" value="${esc(raw.friendly_name || "")}"${hook({ on: "suPatch", data: { key: "friendly_name" } })}>`))}
+        ${roomHistory(s.coverage || {})}
+        ${card("Its switch in Home Assistant", ctl ? `Use <code>${esc(ctl)}</code> on your dashboards, in automations or by voice. It's the same switch as on Now: Automatic, On, Off or Leave alone.` : "Adds a dropdown to Home Assistant with the same choices as on Now: Automatic, On, Off or Leave alone. Then your dashboards, automations and voice can switch the whole room.", `<div class="acts">${ctl ? btn("Take it out", "suControl", { on: "" }, "bad") : btn("Add it", "suControl", { on: 1 })}</div>`)}
+        ${card("Remove this room", "Lantern lets go of its lights, exactly as they are. Its history and settings are kept in case you add it back.", `<div class="acts">${btn(`Remove ${esc(name)}`, "suRemove", { name }, "bad")}</div>`)}`);
+    }
+    DO.suControl = async (d) => { await api(`house/rooms/${V.room}/control`, { on: !!d.on }); say(d.on ? "Added to Home Assistant." : "Taken out."); await refresh(); };
+    function roomHistory(c) {
+      const gaps = Object.entries(c.missing_share || {}).filter(([k, v]) => v >= .2 && !(k === "lux_out" && v === 1)), NAMES = { lux_in: "light sensor", lux_out: "outdoor light", occupied: "presence", lights: "lights", media: "TV and music", sun_elev: "sun" };
+      return card("History", c.slots ? `${many(Math.round(c.days), "day")}, from ${dateOf(c.first.slice(0, 10))} to ${dateOf(c.last.slice(0, 10))}.` : "Nothing yet. States, charts and everything learned are made from it.", `
+          ${gaps.length ? `<p class="sub">Often missing: ${gaps.map(([k, v]) => `${esc(NAMES[k] || nice(k).toLowerCase())} (${Math.round(v * 100)}% of the time)`).join(", ")}.</p>` : ""}
+          ${field("Days to import", (id) => `<input id="${id}" name="days" type="number" min="1" max="365" value="10" style="width:90px">`, { help: "Home Assistant keeps about 10 unless you changed that" })}
+          ${IMPORT("Import from Home Assistant")}
+          ${c.slots ? fold("rebuild", "More", `<div><p class="sub">Lantern goes over the history every hour. You can also have it start again now.</p><div class="acts" style="margin-top:8px">${btn("Work it all out again", "suRebuild")}</div></div>`) : ""}`);
     }
 
-    const avg = (v) => { v = v.filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
-    function chWeek(d, sum) {
-      const per = 60 / d.step, at = (key) => d.days.map(x => Array.from({ length: 24 }, (_, h) => avg(x[key].slice(h * per, (h + 1) * per)))), did = at("actual"), plan = at("plan"), none = did.flat().every(v => v == null);
-      const pic = (v, label) => heat({ cols: 7, cell: 12, label, val: (c, h) => v[c][h], x: () => d.days.map((x, c) => [c, dateOf(x.date, { weekday: "short" }), true]), lines: [d.days.map(x => x.sunrise), d.days.map(x => x.sunset)],
-        tip: (c, h) => [`${dateOf(d.days[c].date)}, ${hm(h * 60)}–${hm(h * 60 + 60)}`, [[pc(did[c][h]), "happened, on average"], [pc(plan[c][h]), "planned"]]], pick: (c) => { CH.range = "day"; CH.end = d.days[c].date; noTip(); refresh(); } });
-      const usual = sum?.traceback?.heatmap_weekday_hour || [], WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-      return `${none ? NOTHING : chTiles(d.stats)}<div class="two">${none ? "" : card("What happened", "Tap a day to open it.", pic(did, "Light by day and hour, as it happened") + KEY)}${card(PLAN, PLAN_SUB, pic(plan, "Light by day and hour, as planned") + KEY_PLAN)}
-        ${usual.flat().some(v => v != null) ? card("Your usual week", `The middle of every reading over ${many(Math.round(sum.coverage.days), "day")}.`, heat({ cols: 7, cell: 12, label: "Usual light by weekday and hour", val: (c, h) => usual[c][h], x: () => WD.map((w, c) => [c, w, true]), tip: (c, h) => [`${WD[c]}, ${hm(h * 60)}–${hm(h * 60 + 60)}`, [[pc(usual[c][h]), "usually"]]] }) + KEY) : ""}</div>
-        ${card("", "", table("ch-week", ["Time", ...d.days.map(x => dateOf(x.date, { weekday: "short", day: "numeric" }))], Array.from({ length: 24 }, (_, h) => [hm(h * 60), ...d.days.map((_, c) => `${dash(did[c][h])} / ${dash(plan[c][h])}`)]), "Show the week as a table (happened / planned)"))}`;
+    // ===================================================================== GENERAL › SETTINGS
+    async function pgGeneral(live) {
+      const [d, st] = await Promise.all([api("overview"), api("storage")]);
+      if (!live()) return;
+      status(d);
+      const alone = d.rooms.filter(r => r.said?.mode === "alone").map(r => r.friendly_name), runs = d.rooms.filter(r => r.said?.mode !== "alone").map(r => r.friendly_name), and = (l) => esc(l.join(", ").replace(/, ([^,]*)$/, " and $1"));
+      const keepDays = (n) => n >= 700 ? `${Math.round(n / 365)} years` : `${n} days`;
+      paint($("page"), `${card(d.dry_run ? "Dry run is on" : "Lantern sets the lights", d.dry_run ? "Lantern works out what it would do and writes it down, but nothing reaches your lights." : `${runs.length ? `In ${and(runs)}.` : "In no room yet: they're all left alone."}${alone.length && runs.length ? ` ${and(alone)} ${alone.length > 1 ? "are" : "is"} left alone.` : ""}`,
+          `<div class="acts">${d.dry_run ? btn("Let Lantern set the lights…", "dryOff", {}, "go") : btn("Go back to dry run", "dryOn") + btn("Change the rooms…", "dryOff")}</div>`)}
+        ${card("What's kept", "", `<div class="facts"><div><b>${st.file_mb} MB</b><small>on disk</small></div><div><b>${keepDays(st.retention_days["slots (5-min grid)"])}</b><small>to learn from</small></div><div><b>${keepDays(st.retention_days.slot_archive)}</b><small>of five-minute detail</small></div><div><b>Always</b><small>hourly totals, and changes you make</small></div></div>`)}
+        ${card("Your settings", "A copy of the light levels, for every room and every light. Keep it as a backup, or load it into another install.", `<div class="acts">${btn("Save a copy", "suExport")}${btn("Load a copy", "suPickFile")}<input type="file" id="suFile" accept="application/json" hidden data-on="suImport"></div>`)}`);
     }
+    DO.suRebuild = async () => { say("Working…"); await api(`datalab/${V.room}/rebuild`, null, "POST"); HOME.strips = {}; say("Done."); await refresh(); };
+    DO.suExport = async () => {
+      const data = await api("house/model/export"), a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      a.download = `lantern-settings-${data.exported_at.slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href);
+    };
+    DO.suPickFile = () => $("suFile").click();
+    ON.suImport = async (v, d, c) => {
+      let data;
+      try { data = JSON.parse(await c.files[0].text()); } catch (e) { throw new Error("That doesn't look like a copy of Lantern's settings."); }
+      if (!data?.overrides) throw new Error("That doesn't look like a copy of Lantern's settings.");
+      if (!await ask("Load these settings?\n\nThey replace the light levels of every room and every light.", { ok: "Load", bad: true })) return refresh();
+      await api("house/model/import", { overrides: data.overrides, locks: data.locks || [] }); HOME.strips = {}; say("Loaded."); await refresh();
+    };
 
-    const monthName = (m, o = "short") => new Date(2001, m, 1).toLocaleDateString(undefined, { month: o });
-    const MONTHS = (starts) => (W) => { let was = -1; return starts.flatMap((s, c) => { const m = +s.slice(5, 7) - 1; if (m === was) return []; was = m; return W > 440 || m % 3 === 0 ? [[c, monthName(m)]] : []; }); };
-    function chYear(d, thisYear) {
-      const lines = [d.weeks.map(w => w.sunrise), d.weeks.map(w => w.sunset)], day = Math.floor((new Date() - new Date(thisYear, 0, 1)) / 864e5);
-      const pic = (key, label) => heat({ cols: d.weeks.length, cell: 10, label, val: (c, h) => d.weeks[c][key][h], x: MONTHS(d.weeks.map(w => w.start)), lines, mark: d.year === thisYear ? Math.min(51, Math.floor(day / 7)) : -1,
-        tip: (c, h) => { const w = d.weeks[c]; return [`Week of ${dateOf(w.start, { day: "numeric", month: "short" })}, ${hm(h * 60)}–${hm(h * 60 + 60)}`, [[pc(w.actual[h]), "happened, on average"], [pc(w.plan[h]), "planned"], ...(w.sunset ? [[`${w.sunrise} – ${w.sunset}`, "daylight"]] : [])]]; } });
-      const H = [0, 3, 6, 9, 12, 15, 18, 21];
-      return `<div class="two">${card("What happened", d.days_recorded ? `${many(d.days_recorded, "day")} recorded in ${d.year}. Each column is a week.` : `Nothing recorded in ${d.year} yet. It fills in as the weeks go by.`, pic("actual", "Light by week and hour, as it happened") + KEY)}
-        ${card(PLAN, d.located ? "The same year on clear days, with today's settings." : "", d.located ? pic("plan", "Light by week and hour, as planned") + KEY_PLAN : `<p class="sub">Needs your home's location, which comes from Home Assistant.</p>`)}</div>${chMonths(d)}
-        ${card("", "", table("ch-year", ["Week of", ...H.map(h => hm(h * 60))], d.weeks.map(w => [dateOf(w.start, { day: "numeric", month: "short" }), ...H.map(h => `${dash(w.actual[h])} / ${dash(w.plan[h])}`)]), "Show the year as a table (happened / planned)"))}`;
-    }
-    function chMonths(d) {
-      const had = d.last_year_months.some(m => m.hours != null), has = d.months.some(m => m.hours != null), title = CH.light ? `Hours a day ${esc(nice(CH.light))} is on` : "Hours a day with a light on";
-      if (!had && !has) return card(title, "Fills in after the first full day of recording.", "");
-      const sets = [...(had ? [[d.year - 1, d.last_year_months, "#5b6980"]] : []), [d.year, d.months, "var(--blue)"]], top = Math.max(1, ...sets.flatMap(s => s[1].map(m => m.hours || 0))), tick = top > 12 ? 6 : top > 6 ? 3 : top > 3 ? 2 : 1, max = Math.ceil(top / tick) * tick;
-      return card(title, "Averaged over the days recorded in each month.", (had ? `<div class="key">${sets.map(([y, , c]) => `<span><i style="background:${c}"></i>${y}</span>`).join("")}</div>` : "") + plot((host, W) => {
-        const L = 40, T = 8, H = 140, full = T + H + 20, slot = (W - L - 2) / 12, bw = Math.min(26, (slot - 6) / sets.length - 2), y = (v) => T + (1 - v / max) * H, svg = canvas(host, W, full, title);
-        for (let v = 0; v <= max; v += tick) { el("line", { x1: L, x2: W - 2, y1: y(v), y2: y(v), stroke: "var(--line)" }, svg); text(svg, L - 6, y(v) + 4, `${v} h`, "end"); }
-        for (let m = 0; m < 12; m++) {
-          const mid = L + (m + .5) * slot;
-          text(svg, mid, full - 3, monthName(m, W > 520 ? "short" : "narrow"), "middle");
-          sets.forEach(([, ms, c], k) => { const h = ms[m].hours; if (h > 0) { const a = mid - (sets.length * (bw + 2) - 2) / 2 + k * (bw + 2), t = y(h), r = Math.min(4, y(0) - t, bw / 2); el("path", { d: `M${a} ${y(0)}V${t + r}Q${a} ${t} ${a + r} ${t}H${a + bw - r}Q${a + bw} ${t} ${a + bw} ${t + r}V${y(0)}Z`, fill: c }, svg); } });
-        }
-        hover(svg, W, full, (ev, x) => { if (!ev) return; const m = clamp(Math.floor((x - L) / slot), 0, 11); tip(ev, monthName(m, "long"), sets.map(([yr, ms]) => [ms[m].hours == null ? "no data" : `${ms[m].hours} h a day`, `${yr}${ms[m].days ? `, from ${many(ms[m].days, "day")}` : ""}`])); });
-      }));
-    }
-
-    // ===================================================================== STATES
+    // ===================================================================== A ROOM › STATES
     // One row per thing the room does, one cell per hour. `now` = the first hour that's still to come.
     function hourRows(rows, tips, now) {
       const paintOf = (r, v) => v > .02 ? ` style="background:${r.kind ? `rgba(151,163,179,${(.12 + v * .5).toFixed(2)})` : blue(v)}"` : "";
@@ -799,315 +1139,99 @@
       paint($("signals"), t.signals.length ? `<p>The evidence behind the states: what's usually true at the same time.</p>` + t.signals.map(s => `<div class="item"><div><b style="color:var(--text)">${esc(s.label)}</b><small>${[`${Math.round((s.share || 0) * 100)}% of the time`, usual(s.usual) && `usually ${usual(s.usual)}`, s.goes_with.length && `goes with ${s.goes_with.map(g => `${esc(g.label)} (${Math.round(g.p * 100)}%)`).join(", ")}`].filter(Boolean).join(" · ")}</small></div></div>`).join("") : "Needs some history first.");
     }
 
-    // ===================================================================== TUNE
-    let M = null;  // the house's settings
-    const TU = { hour: null };
-    const lockedBy = (path) => (M.locks || []).find(l => path === l || path.startsWith(l + "."));
-    const patchFrom = (path, v) => path.split(".").reverse().reduce((o, k) => ({ [k]: o }), v);
-    ON.model = async (v, d) => { M = await api("house/model", { patch: patchFrom(d.path, v) }); HOME.strips = {}; say("Saved."); await refresh(); };
-    ON.lock = async (v, d) => { M = await api("house/model", { locks: { [d.path]: v } }); say(v ? "Locked: nothing changes these until you unlock them." : "Unlocked."); await refresh(); };
-    DO.unlock = (d) => ON.lock(false, d);
-    // Every setting of the house goes through here, so a locked one always looks and acts the same
-    function setting(kind, path, label, v, o = {}, opts) {
-      const by = lockedBy(path), extra = by === path ? btn("Unlock", "unlock", { path }, "mini") : o.extra || "";
-      const all = { ...o, on: "model", data: { path }, off: !!by, extra };
-      return kind === "range" ? range(label, v, all) : kind === "toggle" ? toggle(label, v, all) : choice(label, v, opts, all);
-    }
-    const keep = (path, what) => toggle("Keep these as they are", !!lockedBy(path), { on: "lock", data: { path }, help: `Locks ${what}: nothing learned, and no reset, can change them.` });
+    // ===================================================================== A ROOM › CHARTS
+    const CH = { range: "day", end: null, year: null, light: "", room: null };
+    const noon = (iso) => new Date(iso + "T12:00:00");
+    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const dateOf = (s, o = { weekday: "short", day: "numeric", month: "short" }) => noon(s).toLocaleDateString(undefined, o);
+    const pc = (v) => v == null ? "no data" : FMT.pct(v);
+    const dash = (v) => v == null ? "–" : FMT.pct(v);
+    const PLAN = "Planned, if someone's in";
+    const PLAN_SUB = "Worked out with today's settings, so you can see how they would have fitted.";
 
-    async function tune(live, quiet) {
-      if (!quiet || !$("tNow")) paint($("page"), `<div id="tErr" hidden></div>${["tDay", "tCurve", "tLights", "tNow", "tLux", "tYear"].map(id => card("", "", `<p class="sub">Loading…</p>`, "", id)).join("")}`);
-      M = await api("house/model");
+    async function charts(live) {
+      if (CH.room !== V.room) { CH.room = V.room; CH.light = ""; }
+      const q = new URLSearchParams(CH.light ? { light: CH.light } : {});
+      if (CH.range === "year") { if (CH.year) q.set("year", CH.year); } else { q.set("days", CH.range === "week" ? 7 : 1); if (CH.end) q.set("end", CH.end); }
+      const [d, sum] = await Promise.all([api(roomPath(`charts/${CH.range === "year" ? "year" : "days"}?${q}`)), CH.range === "week" && !CH.light ? api(`datalab/${V.room}`) : null]);
       if (!live()) return;
-      const rm = M.model?.rooms[V.room], bad = !M.model ? `<b>These settings don't fit together</b><ul class="sub">${M.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul><p class="sub">Until that's fixed, rooms use simpler rules.</p>`
-        : rm?.engine !== "standard" ? `<b>This room uses hand-written rules</b><p class="sub">So the settings on this page don't apply to it.</p>` : "";
-      $("tErr").hidden = !bad; $("tErr").className = "note bad"; $("tErr").innerHTML = bad;
-      if (!M.model || !rm) { ["tDay", "tCurve", "tLights", "tNow", "tLux", "tYear"].forEach(id => $(id).hidden = true); return; }
-      const part = async (id, paths, draw) => { const got = await Promise.all(paths.map(p => api(p).catch(() => null))); if (live()) paint($(id), draw(...got)); };
-      await Promise.all([
-        part("tDay", [roomPath("day")], tuDay), part("tCurve", [roomPath("state"), `house/curve/suggest/${V.room}`], tuCurve),
-        part("tLights", [roomPath("state"), roomPath("grid"), "house/structure"], tuLights), part("tNow", [roomPath("state")], tuNow),
-        part("tLux", [`flint/${V.room}/lux`], tuLux), part("tYear", ["house/year"], tuYear)]);
+      const last = d.days?.at(-1).date, thisYear = new Date().getFullYear(), latest = d.weeks ? d.year >= thisYear : last >= d.today;
+      CH.shown = d.weeks ? d.year : last;
+      const name = d.weeks ? d.year : CH.range === "day" ? (latest ? "Today" : dateOf(last)) : `${dateOf(d.days[0].date, { day: "numeric", month: "short" })} – ${dateOf(last, { day: "numeric", month: "short" })}`;
+      paint($("page"), `<div class="row"><div class="acts"><div class="seg" role="group" aria-label="How much time">${[["day", "Day"], ["week", "Week"], ["year", "Year"]].map(([k, l]) => btn(l, "chRange", { to: k }, "", `aria-pressed="${CH.range === k}"`)).join("")}</div>
+          <select aria-label="Which light" data-on="chLight">${options([["", "Every light"], ...(room()?.roles || []).map(r => [r, nice(r)])], CH.light)}</select></div>
+          <div class="acts">${btn("‹", "chMove", { by: -1 }, "", `aria-label="Earlier"`)}<b aria-live="polite">${name}</b>${btn("›", "chMove", { by: 1 }, "", `aria-label="Later" ${latest ? "disabled" : ""}`)}</div></div>
+        ${d.weeks ? chYear(d, thisYear) : CH.range === "week" ? chWeek(d, sum) : chDay(d)}`);
     }
-
-    // ---- the shape of the day
-    function tuDay(d) {
-      if (!d) return `<h2>The shape of the day</h2><p class="sub">Couldn't work this out just now.</p>`;
-      const vals = d.rhythm || Array(24).fill(d.flat), L = d.learned, own = !!d.rhythm, n = d.night, c = M.model.curve, h = TU.hour, lock = !!lockedBy(`rooms.${V.room}.rhythm`);
-      TU.vals = vals;
-      const same = own && L.ok && L.shape.every((v, i) => v === d.rhythm[i]);
-      return `<div class="row"><h2>The shape of the day</h2><span class="chip">${same ? "Learned from this room" : own ? "Set by you" : "Flat"}</span></div>
-        <p class="sub">The brightest this room goes at each hour, however dark it is. ${own ? "Tap an hour to change it." : `Right now it's ${FMT.pct(d.flat)} at any hour. Tap one to change it${L.ok ? ", or use what was learned." : "."}`}</p>
-        <div><div class="bars" role="group" aria-label="Brightest by hour">${vals.map((v, i) => `<button data-do="tuHour" data-h="${i}" aria-pressed="${h === i}" aria-label="${hm(i * 60)}: ${FMT.pct(v)}" data-tip="${esc(JSON.stringify([`${hm(i * 60)}–${hm(i * 60 + 60)}`, [FMT.pct(v), "at most"], ...(L.hours?.[i] != null ? [[FMT.pct(L.hours[i]), "usually, in your history"]] : [])]))}"><i style="height:${v}%;background:${shade(v)}"></i></button>`).join("")}</div>
-          <div class="ticks">${[0, 6, 12, 18].map(x => `<span>${hm(x * 60)}</span>`).join("")}</div></div>
-        ${h == null ? "" : range(`${hm(h * 60)}–${hm(h * 60 + 60)}`, vals[h], { min: 1, max: 100, fmt: "pct", on: "tuHour", data: { h }, off: lock })}
-        <div class="acts">${L.ok && !same ? btn("Use what was learned", "tuDay", { body: { learned: true } }, "go") : ""}${own ? btn("Flat again", "tuDay", { body: { flat: true } }) : ""}</div>
-        <p class="sub">${L.ok ? `Learned from ${many(L.days, "evening")} when someone was in and it was dark.${L.by_machine ? " Something automatic, probably Adaptive Lighting, set a good part of those levels." : ""}` : "Lantern can learn this from the room once it has at least three days of history with someone in after dark."}</p>
-        <h3>Night</h3>
-        ${field("Night is", () => `<input type="time" aria-label="Night starts" value="${n.from}"${hook({ on: "model", data: { path: "curve.night_from" }, off: lockedBy("curve.night_from") })}> to <input type="time" aria-label="Night ends" value="${n.to}"${hook({ on: "model", data: { path: "curve.night_to" }, off: lockedBy("curve.night_to") })}>`, { help: "Every room" })}
-        ${n.learned && (n.learned.from !== n.from || n.learned.to !== n.to) ? `<div class="note row"><span>On weekdays this room usually sleeps ${n.learned.from} to ${n.learned.to}, going by ${many(n.learned.nights, "night")}.</span>${btn("Use these times", "tuDay", { body: { night: true } }, "mini")}</div>` : ""}
-        ${setting("range", "curve.night_max_pct", "At most, at night", c.night_max_pct, { min: 0, max: 100, fmt: "pct" })}
-        ${setting("range", "curve.wind_down_min", "Easing down before", c.wind_down_min, { min: 0, max: 300, step: 15, fmt: "min" })}
-        ${setting("range", "curve.wake_up_min", "Easing up after", c.wake_up_min, { min: 0, max: 180, step: 15, fmt: "min" })}
-        <h3>A typical day here</h3>
-        ${bands({ label: "Sun, room light, your usual lights and Lantern's plan through a day", now: d.now_minute / 15, x: DAY_X(15), title: (i) => d.points[i].t, rows: [
-          { name: "Sun above the horizon", vals: d.points.map(p => p.sun_elev == null ? null : Math.max(0, p.sun_elev)), max: Math.max(10, Math.ceil(Math.max(0, ...d.points.map(p => p.sun_elev || 0)) / 10) * 10), fmt: (v) => `${Math.round(v)}°`, none: "Needs your home's location" },
-          { name: "Room light", vals: d.points.map(p => p.lux), log: true, max: 10 ** Math.max(1, Math.ceil(Math.log10(Math.max(1, ...d.points.map(p => p.lux || 1))))), min: 0, fmt: (v) => FMT.lux(v).replace(" lx", "") + " lx" },
-          { name: "Your lights, usually", vals: d.points.map(p => p.usual), max: 100, fmt: FMT.pct },
-          { name: "Lantern, with someone in", vals: d.points.map(p => p.light), max: 100, fmt: FMT.pct }] })}`;
-    }
-    DO.tuHour = (d) => { TU.hour = TU.hour === +d.h ? null : +d.h; return refresh(); };
-    ON.tuHour = async (v, d) => { await api(roomPath("day"), { rhythm: TU.vals.map((x, i) => i === +d.h ? v : x) }); HOME.strips = {}; say("Saved."); await refresh(); };
-    DO.tuDay = async (d) => { await api(roomPath("day"), JSON.parse(d.body)); HOME.strips = {}; TU.hour = null; say("Saved."); await refresh(); };
-
-    // ---- the curve
-    function tuCurve(st, s) {
-      const c = M.model.curve, rm = M.model.rooms[V.room], dark = rm.dark_lux ?? c.dark_lux, bright = rm.bright_lux ?? c.bright_lux, own = rm.dark_lux != null || rm.bright_lux != null;
-      const hour = new Date().getHours(), top = rm.rhythm ? rm.rhythm[hour] : c.max_pct, low = Math.min(c.min_pct, top), level = (x) => x <= 0 ? 0 : low + (top - low) * x ** c.shape, now = st?.inputs?.darkness;
-      return `<h2>How much light for how dark</h2><p class="sub">The darker the room, the brighter its lights. Every room uses this curve${own ? ", but this one has its own dark and bright points, set in Setup › Sensors" : ""}.</p>
-        ${plot((host, W) => {
-          const L = 40, R = 6, T = 10, H = 150, full = T + H + 36, lg = Math.log10, a = lg(dark) - .5, b = lg(bright) + .5, xs = (lux) => L + (lg(lux) - a) / (b - a) * (W - L - R), ys = (p) => T + (1 - p / 100) * H, svg = canvas(host, W, full, "Brightness by how dark the room is");
-          [0, 50, 100].forEach(p => { el("line", { x1: L, x2: W - R, y1: ys(p), y2: ys(p), stroke: "var(--line)" }, svg); text(svg, L - 6, ys(p) + 4, `${p}%`, "end"); });
-          const at = (lux) => clamp((lg(bright) - lg(lux)) / (lg(bright) - lg(dark)), 0, 1), pts = Array.from({ length: 121 }, (_, i) => 10 ** (a + (b - a) * i / 120));
-          const path = pts.map((lux, i) => `${i ? "L" : "M"}${xs(lux).toFixed(1)} ${ys(level(at(lux))).toFixed(1)}`).join("");
-          el("path", { d: `${path}V${ys(0)}H${L}Z`, fill: "var(--blue)", opacity: .22 }, svg);
-          el("path", { d: path, fill: "none", stroke: "var(--blue)", "stroke-width": 2.5, "stroke-linejoin": "round" }, svg);
-          [[dark, `fully lit below ${FMT.lux(dark)}`, 14], [bright, `no light above ${FMT.lux(bright)}`, 28]].forEach(([lux, label, dy]) => {
-            const x = xs(lux), half = label.length * 3;
-            el("line", { x1: x, x2: x, y1: T, y2: T + H + dy - 10, stroke: "var(--muted)", "stroke-dasharray": "2 3" }, svg);
-            text(svg, clamp(x, L + half, W - R - half), T + H + dy, label, "middle");
-          });
-          if (now != null) {
-            const lux = Math.exp(Math.log(bright) - now * (Math.log(bright) - Math.log(dark))), x = xs(lux), y = ys(level(now)), right = x > W * .6;
-            el("circle", { cx: x, cy: y, r: 6, fill: "var(--text)", stroke: "var(--panel)", "stroke-width": 2 }, svg);
-            text(svg, x + (right ? -11 : 11), clamp(y - 8, 12, T + H - 6), "now", right ? "end" : "start", { style: "fill:var(--text);font-weight:600" });
-          }
-          hover(svg, W, full, (ev, x) => { if (ev) { const lux = 10 ** (a + clamp((x - L) / (W - L - R), 0, 1) * (b - a)); tip(ev, FMT.lux(lux), [[FMT.pct(level(at(lux))), "before the night limit"]]); } });
-        })}
-        ${s?.enough_data && (Math.abs(s.dark_lux - c.dark_lux) > .5 || Math.abs(s.bright_lux - c.bright_lux) > .5) && !own ? `<div class="note"><b>Your own habits suggest ${FMT.lux(s.dark_lux)} and ${FMT.lux(s.bright_lux)}</b><p class="sub">${esc(s.note)}</p>${btn("Use those", "tuPoints", { dark: s.dark_lux, bright: s.bright_lux }, "go")}</div>` : ""}
-        ${own ? "" : setting("range", "curve.dark_lux", "Fully lit below", c.dark_lux, { min: .5, max: 500, log: true, fmt: "lux" }) + setting("range", "curve.bright_lux", "No light above", c.bright_lux, { min: 5, max: 5000, log: true, fmt: "lux" })}
-        ${setting("range", "curve.min_pct", "Lowest when on", c.min_pct, { min: 0, max: 100, fmt: "pct" })}
-        ${rm.rhythm ? "" : setting("range", "curve.max_pct", "Brightest", c.max_pct, { min: 0, max: 100, fmt: "pct", help: "In rooms without their own shape of the day" })}
-        ${fold("curve-more", "More", setting("range", "curve.shape", "Bend", c.shape, { min: .3, max: 3, step: .05, fmt: "shape", help: "Get bright early in the dusk, or late" }) + setting("choice", "curve.darkness_source", "Judge darkness by", c.darkness_source, {}, [["ambient", "The light sensor"], ["sun", "The sun only"]]) + keep("curve", "the curve and the night times"))}`;
-    }
-    DO.tuPoints = async (d) => { M = await api("house/model", { patch: { curve: { dark_lux: +d.dark, bright_lux: +d.bright } } }); say("Saved."); await refresh(); };
-
-    // ---- each light
-    const FOLLOWS = [["natural", "Brightness and colour"], ["brightness_only", "Brightness only"], ["fixed", "One fixed level"], ["switch", "Just on and off"]];
-    function tuLights(st, g, struct) {
-      const rm = M.model.rooms[V.room], raw = struct?.rooms?.[V.room] || { bulbs: {} }, zones = raw.presence?.zones || {}, now = st?.evaluation?.roles || {}, owner = {};
-      Object.entries(zones).forEach(([z, x]) => (x.lights || []).forEach(l => owner[l] = z));
-      const level = (l) => { const r = now[l]; return !r ? "–" : r.hands_off ? "left alone" : r.on ? `${r.brightness_pct}%` : "off"; };
-      const own = Object.entries(zones).filter(([, x]) => x.mode === "own");
-      return `<h2>Each light</h2><p class="sub">How each one follows the curve. The number is what Lantern would set right now.</p>
-        <div class="lights">${Object.keys(raw.bulbs || {}).map(l => fold(`l:${V.room}:${l}`, `<div><b>${esc(nice(l))}</b><small>${esc([owner[l] ? `${nice(owner[l])}` : "", many(raw.bulbs[l].length, "bulb"), FOLLOWS.find(f => f[0] === rm.lights[l]?.curve)?.[1]].filter(Boolean).join(" · "))}</small></div><span>${level(l)}</span>`, tuLight(l, rm.lights[l] || {}), "fold")).join("")}</div>
-        ${own.map(([z, x]) => range(`${nice(z)}, with nobody right there`, x.idle_pct ?? 0, { min: 0, max: 100, fmt: "pct", on: "tuIdle", data: { zone: z }, help: "Its lights, while someone's elsewhere in the room" })).join("")}
-        ${g ? fold("grid", "What every light would do right now, dark or bright", g.situations.map(s => `<h3 style="margin-top:10px">${s === "away" ? "Nobody in" : s === "room" ? "Someone in the room" : `Someone at ${esc(nice(s.slice(5)).toLowerCase())}`}</h3><table><thead><tr><th style="width:40%"></th>${g.levels.map(v => `<th style="text-align:center">${nice(v)}</th>`).join("")}</tr></thead><tbody>${g.lights.map(l => `<tr><th style="border:0">${esc(nice(l))}</th>${g.levels.map(v => { const p = g.cells[`${s}|${v}`][l]; return `<td class="cell" style="background:${shade(p)};${p > 55 ? "color:#0b0f15" : ""}">${p ? p + "%" : "off"}</td>`; }).join("")}</tr>`).join("")}</tbody></table>`).join("")) : ""}`;
-    }
-    function tuLight(name, s) {
-      const p = `rooms.${V.room}.lights.${name}`, r = (k, label, o) => setting("range", `${p}.${k}`, label, s[k], o), dims = !["fixed", "switch"].includes(s.curve);
-      return `<div>${setting("toggle", `${p}.enabled`, "Lantern controls it", s.enabled, { help: "Off, it's left alone." })}
-        ${setting("choice", `${p}.curve`, "Follows", s.curve, {}, FOLLOWS)}
-        ${s.curve === "fixed" ? r("fixed_pct", "Always at", { min: 1, max: 100, fmt: "pct" }) : ""}
-        ${dims ? r("scale", "Share of the curve", { min: .25, max: 2, step: .05, fmt: "share" }) : ""}
-        ${s.curve === "natural" ? r("kelvin_offset", "Colour", { min: -1000, max: 1000, step: 50, fmt: "warm" }) : ""}
-        ${fold(`lm:${V.room}:${name}`, "More", `${dims ? r("offset_pct", "Always add", { min: -50, max: 50, fmt: "signed" }) : ""}
-          ${s.curve !== "switch" ? r("min_pct", "Never below", { min: 0, max: 100, fmt: "pct" }) + r("max_pct", "Never above", { min: 0, max: 100, fmt: "pct" }) : ""}
-          ${setting("choice", `${p}.soft_start`, "Fade in", s.soft_start, {}, [["never", "Never"], ["first_of_day", "The first time each day"], ["always", "Every time"]])}
-          ${s.soft_start === "never" ? "" : setting("choice", `${p}.soft_start_speed`, "Fade speed", s.soft_start_speed, {}, [["fast", "Fast"], ["normal", "Normal"], ["slow", "Slow"], ["sunrise", "Like a sunrise"]])}
-          ${s.lux_gain != null ? r("lux_gain", "Adds at the light sensor", { min: 0, max: Math.max(500, s.lux_gain * 2), fmt: "lux" }) : ""}${keep(p, "this light's settings")}`)}</div>`;
-    }
-    ON.tuIdle = async (v, d) => { await api(`house/rooms/${V.room}/zones/${d.zone}`, { idle_pct: v }, "PATCH"); say("Saved."); await refresh(); };
-
-    // ---- why, right now
-    const STAGES = { presence: "Who's in", area: "The whole room", darkness: "How dark it is", curve: "The curve", light: "This light", intention: "The state", layers: "Extras", manual: "Changed by hand", clamp: "Limits", pins: "Fixed level", output: "Result" };
-    function tuNow(st) {
-      const i = st?.inputs, roles = Object.values(st?.evaluation?.roles || {});
-      return `<h2>Why, right now</h2><p class="sub">${i ? `${i.occupied ? "Someone's in" : "Nobody's in"}, ${i.lux_source === "unavailable" ? "going by the sun" : `the sensor reads ${FMT.lux(i.ambient_lux)}`}. Open a light to see how its level was worked out.` : ""}</p>
-        <div class="lights">${roles.map(r => fold(`why:${r.role}`, `<b>${esc(nice(r.role))}</b><span>${r.hands_off ? "left alone" : r.on ? `${r.brightness_pct}%` : "off"}</span>`, (r.breakdown.trace || []).map(t => `<div class="item"><div><b>${esc(STAGES[t.stage] || nice(t.stage))}</b><small>${esc(nice(t.note || ""))}</small></div><span>${t.out == null ? "" : t.stage === "darkness" ? `${Math.round(t.out * 100)}% dark` : `${Math.round(t.out)}%`}</span></div>`).join("") || `<p class="sub">${esc(r.breakdown.rule_matched || "")}</p>`, "fold")).join("")}</div>`;
-    }
-
-    // ---- daylight and lamps
-    function tuLux(m) {
-      if (!m) return `<h2>Daylight and your lamps</h2><p class="sub">Couldn't work this out just now.</p>`;
-      const s = m.sensor || {}, L = m.lamps || {}, day = m.daylight || {}, ap = m.applied || {}, can = L.ok || day.ok, lamps = Object.keys(m.configured_gains || {});
-      const said = (r) => { const g = L.ok ? L.gains[r] : null, pair = (L.together || []).find(t => t.lights.includes(r)); return g != null ? FMT.lux(g) : pair ? `only together with ${pair.lights.filter(x => x !== r).map(nice).join(", ")}` : "not known yet"; };
-      const top = 10 ** Math.ceil(Math.log10(Math.max(10, ...(m.scatter || []).map(p => p.lux), ...(m.curve || []).map(c => c.bright))));
-      return `<div class="row"><h2>Daylight and your lamps</h2>${can ? btn("Use what was learned", "tuLux", {}, "go") : ""}</div>
-        <p class="sub">The light sensor sees your lamps as well as the daylight. From past nights Lantern learns what each lamp adds, so it can take that off, and from past days how much daylight this room gets, for when the sensor drops out.</p>
-        ${s.entity ? "" : `<div class="note">This room has no light sensor, so Lantern goes by the sun.</div>`}
-        ${s.longest_flat_hours >= 6 && s.entity ? `<div class="note warn">The sensor was stuck on one value for ${Math.round(s.longest_flat_hours)} hours at one point.</div>` : ""}
-        <div>${lamps.map(r => `<div class="item"><div><b>${esc(nice(r))}</b><small>Learned: ${esc(said(r))}</small></div><small>${ap.gains?.[r] != null ? `in use: ${FMT.lux(ap.gains[r])}` : "not in use"}</small></div>`).join("")}</div>
-        ${L.ok ? "" : `<p class="sub">${esc(nice(L.reason || "not enough history yet"))}</p>`}
-        ${(m.scatter || []).length ? `<h3>Daylight in this room by the height of the sun</h3>${plot((host, W) => {
-          const l = 46, R = 6, T = 8, H = 170, full = T + H + 20, dec = Math.log10(top), xs = (e) => l + Math.min(e, 62) / 62 * (W - l - R), ys = (v) => T + (1 - Math.log10(Math.max(1, v)) / dec) * H, svg = canvas(host, W, full, "Indoor daylight by sun height");
-          for (let k = 0; k <= dec; k++) { el("line", { x1: l, x2: W - R, y1: ys(10 ** k), y2: ys(10 ** k), stroke: "var(--line)" }, svg); text(svg, l - 6, ys(10 ** k) + 4, 10 ** k >= 1000 ? `${10 ** (k - 3)}k lx` : `${10 ** k} lx`, "end"); }
-          [0, 15, 30, 45, 60].forEach(e => text(svg, xs(e), full - 3, `${e}°`, "middle"));
-          const c = m.curve || [], line = (key) => c.map(p => `${xs(p.sun).toFixed(1)} ${ys(p[key]).toFixed(1)}`);
-          if (c.length) el("path", { d: `M${line("bright").join("L")}L${line("cloudy").reverse().join("L")}Z`, fill: "var(--blue)", opacity: .22 }, svg);
-          m.scatter.forEach(p => el("circle", { cx: xs(p.sun), cy: ys(p.lux), r: 2.2, fill: "var(--blue-hi)", opacity: .45 }, svg));
-          if (c.length) { el("path", { d: `M${line("lux").join("L")}`, fill: "none", stroke: "var(--blue)", "stroke-width": 2.5 }, svg); hover(svg, W, full, (ev, x) => { if (!ev) return; const e = clamp((x - l) / (W - l - R) * 62, 0, 62), p = c.reduce((a, b) => Math.abs(b.sun - e) < Math.abs(a.sun - e) ? b : a); tip(ev, `Sun ${Math.round(p.sun)}° up`, [[FMT.lux(p.lux), "on a typical day"], [`${FMT.lux(p.cloudy)} – ${FMT.lux(p.bright)}`, "cloudy to clear"]]); }); }
-        })}<div class="key"><span><i style="background:var(--blue-hi);border-radius:50%;width:8px;height:8px;vertical-align:0"></i>Your history</span><span><i style="background:var(--blue);height:3px;vertical-align:3px"></i>Typical day</span><span><i style="background:var(--blue);opacity:.35"></i>Cloudy to clear</span></div>` : ""}
-        ${day.ok ? "" : `<p class="sub">${esc(nice(day.reason || ""))}</p>`}`;
-    }
-    DO.tuLux = async () => { M = await api(`flint/${V.room}/lux/apply`, null, "POST"); say("Saved."); await refresh(); };
-
-    // ---- the year
-    const LIFT = [["winter_boost_max_pct", "Winter days, brighter by up to", 1, "plus"], ["winter_kelvin_shift", "Winter days, cooler by up to", 50, "kelvin"], ["winter_earlier_max_min", "Winter evenings, earlier by up to", 5, "min"], ["summer_later_max_min", "Summer evenings, later by up to", 5, "min"]];
-    function tuYear(y) {
-      if (!y?.located) return `<h2>The year</h2><p class="sub">Needs your home's location. Connect Home Assistant and it's filled in.</p>`;
-      const n = y.now || {}, t = n.day || {}, c = y.config || {}, locks = new Set(y.locks || []), lim = y.limits || {}, max = Math.max(1, ...y.hourly_elev.flat()), at = y.days.findIndex(d => d.date === t.date);
-      const lift = (k, o) => ({ on: "lift", data: { key: k }, off: locks.has(k), ...o }), months = () => ["Jan", "Apr", "Jul", "Oct"].map((_, k) => [k * 91, monthName(k * 3), k ? "middle" : "start"]);
-      return `<h2>The year</h2><p class="sub">The sun for every hour of the year where you live. The line is today: up at ${t.sunrise ?? "–"}, down at ${t.sunset ?? "–"}, ${t.day_hours} hours of daylight.</p>
-        ${heat({ cols: y.days.length, cell: 9, label: "Height of the sun for every hour of the year", mark: at, x: MONTHS(y.days.map(d => d.date)), val: (d, h) => y.hourly_elev[d][h], shade: (e) => e <= 0 ? "var(--off)" : blue(Math.max(1, Math.round(e / max * 12)) / 12),
-          tip: (d, h) => { const x = y.days[d]; return [`${dateOf(x.date, { day: "numeric", month: "short" })}, ${hm(h * 60 + 30)}`, [[y.hourly_elev[d][h] > 0 ? `${Math.round(y.hourly_elev[d][h])}° up` : "Below the horizon", "sun"], [`${x.sunrise ?? "–"} – ${x.sunset ?? "–"}`, "daylight"], [`+${x.boost_pct}%`, "daytime lift"], [`${x.evening_shift_min > 0 ? "+" : ""}${x.evening_shift_min} min`, "evening"]]]; } })}
-        <div class="key"><span><i style="background:var(--off)"></i>Sun down</span><span>Low<i class="ramp"></i>High</span></div>
-        ${toggle("Follow the seasons", c.enabled, lift("enabled", { help: `Today that means +${n.boost_pct}% in the daytime and evenings ${n.evening_shift_min === 0 ? "at their usual time" : `${Math.abs(n.evening_shift_min)} minutes ${n.evening_shift_min > 0 ? "later" : "earlier"}`}.` }))}
-        ${LIFT.map(([k, label, step, fmt]) => range(label, c[k], lift(k, { min: (lim[k] || [0])[0], max: (lim[k] || [0, 100])[1], step, fmt }))).join("")}
-        ${fold("year-more", "More", `${range("Follow the sunset by", (c.summer_shift_factor || 0) * 100, lift("summer_shift_factor", { min: 0, max: ((lim.summer_shift_factor || [0, 1])[1]) * 100, step: 5, fmt: "pct", help: "How much of the change in sunset moves your evening" }))}
-          ${field("Daytime is", () => `<input type="time" aria-label="Daytime starts" value="${c.day_start}"${hook(lift("day_start"))}> to <input type="time" aria-label="Daytime ends" value="${c.day_end}"${hook(lift("day_end"))}>`)}
-          ${bands({ label: "Seasonal changes through the year", now: at, x: months, title: (i) => dateOf(y.days[i].date, { day: "numeric", month: "long" }), rows: [
-            { name: "Daytime, brighter by", vals: y.days.map(d => d.boost_pct), fmt: (v) => `${Math.round(v)}%` },
-            { name: "Evening, minutes later (or earlier)", vals: y.days.map(d => d.evening_shift_min), min: Math.min(0, ...y.days.map(d => d.evening_shift_min)), fmt: (v) => `${Math.round(v)}` }] })}
-          ${toggle("Keep these as they are", locks.size > 0, { on: "liftLock", help: "Locks the seasonal settings: nothing learned, and no reset, can change them." })}
-          <div class="acts">${btn("Back to the defaults", "liftReset")}</div>`)}`;
-    }
-    ON.lift = async (v, d) => { await api("house/seasonal", { values: { [d.key]: d.key === "summer_shift_factor" ? v / 100 : v } }); HOME.strips = {}; say("Saved."); await refresh(); };
-    ON.liftLock = async (v) => { await api("house/seasonal", { locks: Object.fromEntries(["enabled", "day_start", "day_end", "summer_shift_factor", ...LIFT.map(l => l[0])].map(k => [k, v])) }); say(v ? "Locked." : "Unlocked."); await refresh(); };
-    DO.liftReset = async () => { await api("house/seasonal", { reset: true }); say("Back to the defaults."); await refresh(); };
-
-    // ===================================================================== SETUP
-    const SETUP = { tab: "room", struct: null, read: null, sel: new Set() };
-    let ENT = null;
-    const entities = async () => ENT ||= await api("house/entities");
-    const entName = (e) => ["lights", "presence", "lux", "media"].map(k => (ENT?.[k] || []).find(x => x.entity_id === e)).find(Boolean)?.name || e;
-    const addFrom = (label, list, on, data) => `<select aria-label="${esc(label)}" data-on="${on}"${dat(data)}>${options([["", `+ ${label}`], ...list.map(x => [x.entity_id, x.name === x.entity_id ? x.name : `${x.name} (${x.entity_id})`])], "")}</select>`;
-    async function setup(live) {
-      const [st, read] = await Promise.all([api("house/structure"), SETUP.tab === "sensors" ? api(roomPath("readings")).catch(() => null) : null, entities()]);
-      const data = SETUP.tab === "data" ? await Promise.all([api(`datalab/${V.room}`), api("storage")]) : null;
-      if (!live()) return;
-      SETUP.struct = st; SETUP.read = read;
-      const raw = st.rooms[V.room];
-      paint($("page"), `<div class="seg" role="group" aria-label="Part of the setup" style="justify-self:start">${[["room", "Room"], ["sensors", "Sensors"], ["lights", "Lights"], ["data", "History"]].map(([k, l]) => btn(l, "suTab", { to: k }, "", `aria-pressed="${SETUP.tab === k}"`)).join("")}</div>${{ room: suRoom, sensors: suSensors, lights: suLights, data: suData }[SETUP.tab](raw, data)}`);
-    }
-    DO.suTab = (d) => { SETUP.tab = d.to; SETUP.sel.clear(); return refresh(); };
-    const house = async (path, body, method, msg = "Saved.") => { await api(`house/rooms/${V.room}${path}`, body, method); ENT = null; HOME.strips = {}; await loadRooms(); say(msg); await refresh(); };
-    const zonesOf = (raw) => Object.entries(raw.presence?.zones || {});
-
-    DO.suControl = async (d) => { await api(`house/rooms/${V.room}/control`, { on: !!d.on }); say(d.on ? "Added to Home Assistant." : "Taken out."); await refresh(); };
-    function suRoom(raw) {
-      const ctl = SETUP.struct.controls?.[V.room];
-      return `${card("This room", "", field("Name", (id) => `<input id="${id}" maxlength="40" value="${esc(raw.friendly_name || "")}"${hook({ on: "suPatch", data: { key: "friendly_name" } })}>`))}
-        ${card("Spots in the room", "A spot is a part of the room, such as the sofa or a desk. Give it its own sensor and its lights can follow just that spot.", `<div>${zonesOf(raw).map(([z, x]) => `<div class="item"><div><b>${esc(nice(z))}</b><small>${many((x.presence || []).length, "sensor")} · ${many((x.lights || []).length, "light")}</small></div>${btn("Delete", "suZoneDel", { zone: z }, "bad mini")}</div>`).join("")}</div><div class="acts">${btn("Add a spot", "suZoneAdd")}</div>`)}
-        ${card("On and off from Home Assistant", ctl ? `Use <code>${esc(ctl)}</code> on your dashboards, in automations or by voice. It's the same switch as on Home: Automatic, On, Off or Leave alone.` : "Adds a dropdown to Home Assistant with the same choices as on Home: Automatic, On, Off or Leave alone. Then your dashboards, automations and voice can switch the whole room.", `<div class="acts">${ctl ? btn("Take it out", "suControl", { on: "" }, "bad") : btn("Add it", "suControl", { on: 1 })}</div>`)}
-        ${card("Remove this room", "Lantern lets go of its lights, exactly as they are. Its history and settings are kept in case you add it back.", `<div class="acts">${btn(`Remove ${esc(raw.friendly_name || V.room)}`, "suRemove", { name: raw.friendly_name || V.room }, "bad")}</div>`)}`;
-    }
-    ON.suPatch = async (v, d) => { await house("", { [d.key]: d.key === "clear_delay_seconds" ? Math.round(v * 60) : v }, "PATCH"); if (d.key === "friendly_name") await go("setup"); };
-    DO.suZoneAdd = async () => { const name = slug(await ask("What do you call this part of the room?", { input: true, placeholder: "e.g. desk", ok: "Add" })); if (name) await house("/zones", { name }, "POST", "Added."); };
-    DO.suZoneDel = async (d) => { if (await ask(`Delete ${nice(d.zone)}?\n\nIts lights go back to the room in general.`, { ok: "Delete", bad: true })) await house(`/zones/${d.zone}`, null, "DELETE", "Deleted."); };
-    DO.suRemove = async (d) => { if (!await ask(`Remove ${d.name}?\n\nLantern lets go of its lights, exactly as they are. History and settings are kept, so adding it back later picks up where it left off.`, { ok: "Remove", bad: true })) return; await api(`house/rooms/${V.room}`, null, "DELETE"); ENT = null; V.room = null; await loadRooms(); say("Removed."); location.hash = "home"; };
-
-    // ---- sensors: what's attached, and what each one says right now
-    function suSensors(raw) {
-      const pres = raw.presence?.sensors || [], zones = zonesOf(raw), media = raw.media_sensors || [], used = new Set([...pres, ...zones.flatMap(([, x]) => x.presence || [])]), free = (ENT.presence || []).filter(x => !used.has(x.entity_id));
-      const lux = ENT.lux || [], pick = (cur, list) => [...(cur && !list.some(x => x.entity_id === cur) ? [[cur, `${cur} (not found)`]] : []), ...list.map(x => [x.entity_id, x.name])];
-      const main = lux.filter(x => !x.summary || x.entity_id === raw.lux_sensor), peaks = lux.filter(x => x.summary === "peak" || x.entity_id === raw.lux_peak_sensor);
-      const rows = (list, where) => list.map(e => `<div class="item"><div><b>${esc(entName(e))}</b>${entName(e) === e ? "" : `<small>${esc(e)}</small>`}</div><div class="acts" style="flex:none">${suNow(e)}${btn("✕", "suSensorDel", { where, e }, "mini", `aria-label="Remove ${esc(entName(e))}"`)}</div></div>`).join("");
-      return `${card("How bright it is", "One light sensor. Lantern works out the rest.", `${choice("Light sensor", raw.lux_sensor, [["", "None: go by the sun"], ...pick(raw.lux_sensor, main)], { on: "suPatch", data: { key: "lux_sensor" } })}
-          ${peaks.length || raw.lux_peak_sensor ? choice("Highest in 24 hours", raw.lux_peak_sensor, [["", "Worked out from the sensor above"], ...pick(raw.lux_peak_sensor, peaks)], { on: "suPatch", data: { key: "lux_peak_sensor" } }) : ""}${suLight()}`)}
-        ${card("Who's in", "Any of these means someone is in the room.", `<div>${rows(pres, "room")}</div><div class="acts">${addFrom("Add a sensor", free, "suSensorAdd", { where: "room" })}</div>
-          ${field("Counts as empty after", (id) => `<input type="number" id="${id}" min="0" max="60" step="0.5" style="width:90px" value="${(raw.presence?.clear_delay_seconds ?? 180) / 60}"${hook({ on: "suPatch", data: { key: "clear_delay_seconds" } })}> minutes`)}`)}
-        ${zones.map(([z, x]) => card(esc(nice(z)), "A spot in the room.", `<div>${rows(x.presence || [], z)}</div><div class="acts">${addFrom("Add a sensor", free, "suSensorAdd", { where: z })}</div>
-          ${choice("Its lights come on", x.mode || "join", [["join", "With the room"], ["own", "Only when someone's right there"]], { on: "suZoneMode", data: { zone: z } })}`)).join("")}
-        ${card("TV and music", "Lantern notices when something is playing, and tells states apart by it.", `<div>${rows(media, "media")}</div><div class="acts">${addFrom("Add a TV or player", (ENT.media || []).filter(x => !media.includes(x.entity_id)), "suSensorAdd", { where: "media" })}</div>`)}`;
-    }
-    function suNow(entity) {
-      const r = SETUP.read, e = r && [...r.people.sensors, ...Object.values(r.people.zones).flatMap(z => z.sensors), ...r.media.devices].find(x => x.entity === entity);
-      const word = !r ? "" : !r.connected ? "not connected" : !e?.ok ? "not reporting" : entity.startsWith("binary_sensor.") ? (e.state === "on" ? "someone here" : "clear") : e.state;
-      return `<span class="dot sub" style="--c:var(${!r?.connected ? "--muted" : !e?.ok ? "--bad" : ["on", "playing"].includes(e.state) ? "--ok" : "--muted"})">${esc(word)}</span>`;
-    }
-    function suLight() {
-      const L = SETUP.read?.light;
-      if (!L || !SETUP.read.connected) return `<p class="sub">Not connected to Home Assistant, so there's nothing to read.</p>`;
-      const o = L.outlook, d = L.last_day, p = L.points, sky = (as) => o.sky === "as now" ? ", if the sky stays like this" : as, lines = [];
-      if (!L.sensor) lines.push("With no light sensor, Lantern goes by the height of the sun.");
-      else if (!L.ok) lines.push(`${esc(L.sensor.name)} isn't reporting, so Lantern is going by the sun for now.`);
-      else if (L.daylight != null && L.lux - L.daylight >= 1) lines.push(L.daylight < 1 ? "That's all from your lamps." : `Without your lamps it would be about ${FMT.lux(L.daylight)}.`);
-      if (o?.needs_light_from) lines.push(`Bright enough until about ${o.needs_light_from}${sky("")}.`);
-      if (o?.bright_from) lines.push(`Bright enough from about ${o.bright_from}${sky(" on a typical day")}.`);
-      if (d?.high != null) lines.push(`Last ${d.hours >= 23.5 ? "24 hours" : `${Math.max(1, Math.round(d.hours))} h on record`}: ${d.low != null && d.low !== d.high ? `${FMT.lux(d.low)} to ` : d.low == null ? "up to " : ""}${FMT.lux(d.high)}${d.high_from === "your sensor" ? " (highest from your own sensor)" : ""}.`);
-      return `<div class="note"><b>${esc(nice(L.word) || "–")}${L.ok ? `, ${FMT.lux(L.lux)}` : ""}</b>${lines.map(x => `<p class="sub">${x}</p>`).join("")}</div>
-        ${L.suggest ? `<div class="note warn"><b>This sensor never gets that bright</b><p class="sub">In ${many(L.seen.days, "day")} it never read more than ${FMT.lux(L.seen.brightest)} of daylight, so ${FMT.lux(p.bright_lux)} would never count as bright enough and the lights would stay on all day.</p>${btn(`Use ${FMT.lux(L.suggest.bright_lux)} here`, "suPoints", { dark: L.suggest.dark_lux, bright: L.suggest.bright_lux }, "go")}</div>` : ""}
-        ${p ? fold("points", `Dark at ${FMT.lux(p.dark_lux)}, bright enough at ${FMT.lux(p.bright_lux)}${p.own ? " (this room only)" : ""}`, `<div><p class="sub">Every room uses the curve's points unless you give it its own here.</p>
-          ${field("Dark at", (id) => `<input id="${id}" name="dark" type="number" min="0.1" step="any" value="${p.dark_lux}"> lx`)}${field("Bright enough at", (id) => `<input id="${id}" name="bright" type="number" min="0.2" step="any" value="${p.bright_lux}"> lx`)}
-          <div class="acts">${btn("Save for this room", "suPoints")}${p.own ? btn("Same as the house", "suPoints", { house: 1 }) : ""}</div></div>`) : ""}`;
-    }
-    DO.suPoints = async (d, b) => {
-      const at = `rooms.${V.room}.`, box = b.closest("details"), dark = +(d.dark ?? box?.querySelector("[name=dark]").value), bright = +(d.bright ?? box?.querySelector("[name=bright]").value);
-      await api("house/model", d.house ? { reset_paths: [at + "dark_lux", at + "bright_lux"] } : { patch: { rooms: { [V.room]: { dark_lux: dark, bright_lux: bright } } } });
-      HOME.strips = {}; say("Saved."); await refresh();
+    DO.chRange = (d) => { CH.range = d.to; return refresh(); };
+    ON.chLight = (v) => { CH.light = v; return refresh(); };
+    DO.chMove = (d) => {
+      if (CH.range === "year") CH.year = CH.shown + +d.by;
+      else { const t = noon(CH.shown); t.setDate(t.getDate() + d.by * (CH.range === "week" ? 7 : 1)); CH.end = iso(t) >= iso(new Date()) ? null : iso(t); }
+      return refresh();
     };
-    function sensorList(where, change) {
-      const raw = SETUP.struct.rooms[V.room];
-      if (where === "media") return house("", { media_sensors: change(raw.media_sensors || []) }, "PATCH");
-      if (where === "room") return house("", { presence: change(raw.presence?.sensors || []) }, "PATCH");
-      return house(`/zones/${where}`, { presence: change(raw.presence.zones[where].presence || []) }, "PATCH");
-    }
-    ON.suSensorAdd = (v, d) => v && sensorList(d.where, l => [...l, v]);
-    DO.suSensorDel = (d) => sensorList(d.where, l => l.filter(x => x !== d.e));
-    ON.suZoneMode = (v, d) => house(`/zones/${d.zone}`, { mode: v }, "PATCH");
+    const chTiles = (s) => `<div class="facts tiles">${[[s.on_hours == null ? "–" : `${s.on_hours} h`, "with a light on"], [s.here_hours == null ? "–" : `${s.here_hours} h`, "with someone in"],
+      [s.gap == null ? "–" : s.gap === 0 ? "On plan" : `${Math.abs(s.gap)} ${s.gap > 0 ? "brighter" : "dimmer"}`, s.gap ? "points, next to the plan" : "while someone's in"], [s.changes, s.changes === 1 ? "change by hand" : "changes by hand"]].map(([b, l]) => `<div><b>${esc(b)}</b><small>${esc(l)}</small></div>`).join("")}</div>`;
+    const NOTHING = `<div class="note"><b>Nothing recorded for this time</b><p class="sub">Home Assistant usually remembers about 10 days, which Lantern can bring in.</p>${IMPORT()}</div>`;
 
-    // ---- lights: which ones, and which spot each belongs to
-    function suLights(raw) {
-      const bulbs = raw.bulbs || {}, zones = zonesOf(raw), owner = {}, taken = new Set(Object.values(bulbs).flat()), sel = SETUP.sel;
-      zones.forEach(([z, x]) => (x.lights || []).forEach(l => owner[l] = z));
-      const dbl = SETUP.struct.left_alone?.[V.room], names = (l) => l.map(x => esc(nice(x))).join(", "), one = dbl && Object.keys(dbl.groups).length === 1;
-      const where = [["room", "The whole room"], ...zones.map(([z]) => [z, nice(z)])], free = (ENT.lights || []).filter(x => !taken.has(x.entity_id) && !x.room);
-      return card("Lights in this room", `${zones.length ? "Choose the spot each one belongs to. " : ""}Tick two or more to merge bulbs that should always act as one.`, `${dbl ? `<div class="note"><b>${many(Object.keys(dbl.groups).length, "group")} left alone</b><p class="sub">${one ? "It repeats" : "They repeat"} lights that are here already, so Lantern sets those lights and not the ${one ? "group" : "groups"}.${dbl.missing.length ? ` But ${dbl.missing.map(e => esc(entName(e))).join(" and ")} can only be reached through a group, so Lantern doesn't set ${dbl.missing.length > 1 ? "them" : "it"} yet.` : ""}</p><div class="acts">${btn(`Take the ${one ? "group" : "groups"} out${dbl.missing.length ? ` and add ${dbl.missing.length > 1 ? "those lights" : "that light"}` : ""}`, "suUngroup", {}, "go")}</div></div>` : ""}<div>${Object.keys(bulbs).map(g => `<div class="item" style="flex-wrap:wrap"><label class="acts" style="flex:1 1 200px;flex-wrap:nowrap"><input type="checkbox" ${sel.has(g) ? "checked" : ""} data-on="suSel"${dat({ g })}><span style="min-width:0"><b>${esc(nice(g))}</b><small>${dbl?.groups[g] ? `Left alone: the same as ${names(dbl.groups[g])}` : bulbs[g].map(e => esc(entName(e))).join(", ")}</small></span></label>
-          <div class="acts">${zones.length ? `<select aria-label="Where ${esc(nice(g))} belongs" data-on="suMove"${dat({ g })}>${options(where, owner[g] || "room")}</select>` : ""}${bulbs[g].length > 1 ? btn("Split", "suSplit", { g }, "mini") : ""}${btn("Remove", "suLightDel", { g }, "bad mini")}</div></div>`).join("")}</div>
-        <div class="acts">${addFrom("Add a light", free, "suLightAdd")}${btn(`Merge ${sel.size > 1 ? sel.size : "the ticked ones"}`, "suMerge", {}, "", sel.size < 2 ? "disabled" : "")}</div>`);
+    function chDay(d) {
+      const x = d.days[0], step = d.step, none = x.actual.every(v => v == null), today = x.date === d.today, t = new Date(), now = today ? t.getHours() * 60 + t.getMinutes() : null;
+      const list = x.lights.length ? x.lights : [{ light: CH.light, actual: x.actual, plan: x.plan }], sun = { rise: x.sunrise, set: x.sunset };
+      const near = (i, light) => x.changes.filter(c => c.role === light && Math.abs(c.minute - i * step) <= 15).map(c => [`${c.from}% → ${c.to}%`, `at ${hm(c.minute)}, by ${c.who}`]);
+      const extra = [{ name: "Someone in", quiet: true, vals: x.occupied, shade: (v) => v == null ? "none" : v ? "var(--muted)" : "var(--off)", say: (v) => v == null ? "no data" : v ? "yes" : "no" },
+        ...(x.lux.some(v => v != null) ? [{ name: "Room light", quiet: true, vals: x.lux, shade: logShade, say: (v) => v == null ? "no data" : FMT.lux(v) }] : []),
+        ...(x.intentions.length ? [{ name: "State", quiet: true, vals: x.plan.map((_, i) => x.intentions.find(n => n.from <= i * step && i * step < n.to)?.name ?? null), shade: (v) => v == null ? "none" : "var(--muted)", say: (v) => v ?? "none" }] : [])];
+      const did = [...list.map(l => ({ name: nice(l.light), vals: l.actual, marks: x.changes.filter(c => c.role === l.light).map(c => c.minute), light: l })), ...extra];
+      const plan = list.map(l => ({ name: nice(l.light), vals: l.plan }));
+      const rows = x.plan.map((_, i) => i).filter(i => i * step % 30 === 0);
+      return `${none ? NOTHING : chTiles(d.stats)}
+        ${none ? "" : card("What happened", today && d.last ? `Recorded up to ${d.last.slice(11)}. It catches up every hour.` : "", strips({ rows: did, step, now, ...sun, label: "What each light did through the day",
+          tip: (i, k) => did[k].light ? [[pc(did[k].vals[i]), did[k].name], [pc(did[k].light.plan[i]), "planned"], ...near(i, did[k].light.light)] : [[did[k].say(did[k].vals[i]), did[k].name.toLowerCase()]] })
+          + KEY.replace("</div>", `${x.changes.length ? `<span><i style="background:var(--text);border-radius:50%;width:9px;height:9px;vertical-align:0"></i>Changed by hand</span>` : ""}</div>`))}
+        ${card(PLAN, PLAN_SUB, strips({ rows: plan, step, now, ...sun, label: "What each light was planned to do", tip: (i, k) => [[pc(plan[k].vals[i]), plan[k].name]] }) + KEY_PLAN
+          + table("ch-day", ["Time", ...list.map(l => `${nice(l.light)}: happened / planned`), "Someone in", "Room light"], rows.map(i => [hm(i * step), ...list.map(l => `${dash(l.actual[i])} / ${dash(l.plan[i])}`), x.occupied[i] == null ? "–" : x.occupied[i] ? "yes" : "no", FMT.lux(x.lux[i])])))}`;
     }
-    ON.suSel = (v, d) => { SETUP.sel[v ? "add" : "delete"](d.g); return refresh(); };
-    ON.suMove = (v, d) => house("/lights/move", { light: d.g, zone: v }, "POST", "Moved.");
-    ON.suLightAdd = (v) => v && house("/lights", { entity: v, zone: "room" }, "POST", "Added.");
-    DO.suUngroup = () => house("/lights/ungroup", null, "POST", "Done. Every bulb is set once now.");
-    DO.suSplit = (d) => house(`/lights/${d.g}/split`, null, "POST", "Split.");
-    DO.suLightDel = async (d) => { if (await ask(`Remove ${nice(d.g)} from this room?\n\nThe light itself is left alone.`, { ok: "Remove", bad: true })) await house(`/lights/${d.g}`, null, "DELETE", "Removed."); };
-    DO.suMerge = async () => { const groups = [...SETUP.sel], name = slug(await ask(`Merge ${groups.map(nice).join(", ")} into one light called:`, { input: true, value: nice(groups[0]), ok: "Merge" })); if (name) { SETUP.sel.clear(); await house("/lights/merge", { groups, name }, "POST", "Merged."); } };
 
-    // ---- history: what Lantern learns from, where it's kept, and a copy of your settings
-    function suData(raw, [s, st]) {
-      const c = s.coverage || {}, gaps = Object.entries(c.missing_share || {}).filter(([k, v]) => v >= .2 && !(k === "lux_out" && v === 1)), NAMES = { lux_in: "light sensor", lux_out: "outdoor light", occupied: "presence", lights: "lights", media: "TV and music", sun_elev: "sun" };
-      const keepDays = (d) => d >= 700 ? `${Math.round(d / 365)} years` : `${d} days`;
-      return `${card("This room's history", c.slots ? `${many(Math.round(c.days), "day")}, from ${dateOf(c.first.slice(0, 10))} to ${dateOf(c.last.slice(0, 10))}.` : "Nothing yet. States, charts and everything learned are made from it.", `
-          ${gaps.length ? `<p class="sub">Often missing: ${gaps.map(([k, v]) => `${esc(NAMES[k] || nice(k).toLowerCase())} (${Math.round(v * 100)}% of the time)`).join(", ")}.</p>` : ""}
-          ${field("Days to import", (id) => `<input id="${id}" name="days" type="number" min="1" max="365" value="10" style="width:90px">`, { help: "Home Assistant keeps about 10 unless you changed that" })}
-          ${IMPORT("Import from Home Assistant")}
-          ${c.slots ? fold("rebuild", "More", `<div><p class="sub">Lantern goes over the history every hour. You can also have it start again now.</p><div class="acts" style="margin-top:8px">${btn("Work it all out again", "suRebuild")}</div></div>`) : ""}`)}
-        ${card("What's kept", "", `<div class="facts"><div><b>${st.file_mb} MB</b><small>on disk</small></div><div><b>${keepDays(st.retention_days["slots (5-min grid)"])}</b><small>to learn from</small></div><div><b>${keepDays(st.retention_days.slot_archive)}</b><small>of five-minute detail</small></div><div><b>Always</b><small>hourly totals, and changes you make</small></div></div>`)}
-        ${card("Your settings", "A copy of everything on Tune, for every room. Keep it as a backup, or load it into another install.", `<div class="acts">${btn("Save a copy", "suExport")}${btn("Load a copy", "suPickFile")}<input type="file" id="suFile" accept="application/json" hidden data-on="suImport"></div>`)}`;
+    const avg = (v) => { v = v.filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+    function chWeek(d, sum) {
+      const per = 60 / d.step, at = (key) => d.days.map(x => Array.from({ length: 24 }, (_, h) => avg(x[key].slice(h * per, (h + 1) * per)))), did = at("actual"), plan = at("plan"), none = did.flat().every(v => v == null);
+      const pic = (v, label) => heat({ cols: 7, cell: 12, label, val: (c, h) => v[c][h], x: () => d.days.map((x, c) => [c, dateOf(x.date, { weekday: "short" }), true]), lines: [d.days.map(x => x.sunrise), d.days.map(x => x.sunset)],
+        tip: (c, h) => [`${dateOf(d.days[c].date)}, ${hm(h * 60)}–${hm(h * 60 + 60)}`, [[pc(did[c][h]), "happened, on average"], [pc(plan[c][h]), "planned"]]], pick: (c) => { CH.range = "day"; CH.end = d.days[c].date; noTip(); refresh(); } });
+      const usual = sum?.traceback?.heatmap_weekday_hour || [], WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+      return `${none ? NOTHING : chTiles(d.stats)}<div class="two">${none ? "" : card("What happened", "Tap a day to open it.", pic(did, "Light by day and hour, as it happened") + KEY)}${card(PLAN, PLAN_SUB, pic(plan, "Light by day and hour, as planned") + KEY_PLAN)}
+        ${usual.flat().some(v => v != null) ? card("Your usual week", `The middle of every reading over ${many(Math.round(sum.coverage.days), "day")}.`, heat({ cols: 7, cell: 12, label: "Usual light by weekday and hour", val: (c, h) => usual[c][h], x: () => WD.map((w, c) => [c, w, true]), tip: (c, h) => [`${WD[c]}, ${hm(h * 60)}–${hm(h * 60 + 60)}`, [[pc(usual[c][h]), "usually"]]] }) + KEY) : ""}</div>
+        ${card("", "", table("ch-week", ["Time", ...d.days.map(x => dateOf(x.date, { weekday: "short", day: "numeric" }))], Array.from({ length: 24 }, (_, h) => [hm(h * 60), ...d.days.map((_, c) => `${dash(did[c][h])} / ${dash(plan[c][h])}`)]), "Show the week as a table (happened / planned)"))}`;
     }
-    DO.suRebuild = async () => { say("Working…"); await api(`datalab/${V.room}/rebuild`, null, "POST"); HOME.strips = {}; say("Done."); await refresh(); };
-    DO.suExport = async () => {
-      const data = await api("house/model/export"), a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
-      a.download = `lantern-settings-${data.exported_at.slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href);
-    };
-    DO.suPickFile = () => $("suFile").click();
-    ON.suImport = async (v, d, c) => {
-      let data;
-      try { data = JSON.parse(await c.files[0].text()); } catch (e) { throw new Error("That doesn't look like a copy of Lantern's settings."); }
-      if (!data?.overrides) throw new Error("That doesn't look like a copy of Lantern's settings.");
-      if (!await ask("Load these settings?\n\nThey replace everything on Tune, for every room.", { ok: "Load", bad: true })) return refresh();
-      await api("house/model/import", { overrides: data.overrides, locks: data.locks || [] }); HOME.strips = {}; say("Loaded."); await refresh();
-    };
+
+    const monthName = (m, o = "short") => new Date(2001, m, 1).toLocaleDateString(undefined, { month: o });
+    const MONTHS = (starts) => (W) => { let was = -1; return starts.flatMap((s, c) => { const m = +s.slice(5, 7) - 1; if (m === was) return []; was = m; return W > 440 || m % 3 === 0 ? [[c, monthName(m)]] : []; }); };
+    function chYear(d, thisYear) {
+      const lines = [d.weeks.map(w => w.sunrise), d.weeks.map(w => w.sunset)], day = Math.floor((new Date() - new Date(thisYear, 0, 1)) / 864e5);
+      const pic = (key, label) => heat({ cols: d.weeks.length, cell: 10, label, val: (c, h) => d.weeks[c][key][h], x: MONTHS(d.weeks.map(w => w.start)), lines, mark: d.year === thisYear ? Math.min(51, Math.floor(day / 7)) : -1,
+        tip: (c, h) => { const w = d.weeks[c]; return [`Week of ${dateOf(w.start, { day: "numeric", month: "short" })}, ${hm(h * 60)}–${hm(h * 60 + 60)}`, [[pc(w.actual[h]), "happened, on average"], [pc(w.plan[h]), "planned"], ...(w.sunset ? [[`${w.sunrise} – ${w.sunset}`, "daylight"]] : [])]]; } });
+      const H = [0, 3, 6, 9, 12, 15, 18, 21];
+      return `<div class="two">${card("What happened", d.days_recorded ? `${many(d.days_recorded, "day")} recorded in ${d.year}. Each column is a week.` : `Nothing recorded in ${d.year} yet. It fills in as the weeks go by.`, pic("actual", "Light by week and hour, as it happened") + KEY)}
+        ${card(PLAN, d.located ? "The same year on clear days, with today's settings." : "", d.located ? pic("plan", "Light by week and hour, as planned") + KEY_PLAN : `<p class="sub">Needs your home's location, which comes from Home Assistant.</p>`)}</div>${chMonths(d)}
+        ${card("", "", table("ch-year", ["Week of", ...H.map(h => hm(h * 60))], d.weeks.map(w => [dateOf(w.start, { day: "numeric", month: "short" }), ...H.map(h => `${dash(w.actual[h])} / ${dash(w.plan[h])}`)]), "Show the year as a table (happened / planned)"))}`;
+    }
+    function chMonths(d) {
+      const had = d.last_year_months.some(m => m.hours != null), has = d.months.some(m => m.hours != null), title = CH.light ? `Hours a day ${esc(nice(CH.light))} is on` : "Hours a day with a light on";
+      if (!had && !has) return card(title, "Fills in after the first full day of recording.", "");
+      const sets = [...(had ? [[d.year - 1, d.last_year_months, "#5b6980"]] : []), [d.year, d.months, "var(--blue)"]], top = Math.max(1, ...sets.flatMap(s => s[1].map(m => m.hours || 0))), tick = top > 12 ? 6 : top > 6 ? 3 : top > 3 ? 2 : 1, max = Math.ceil(top / tick) * tick;
+      return card(title, "Averaged over the days recorded in each month.", (had ? `<div class="key">${sets.map(([y, , c]) => `<span><i style="background:${c}"></i>${y}</span>`).join("")}</div>` : "") + plot((host, W) => {
+        const L = 40, T = 8, H = 140, full = T + H + 20, slot = (W - L - 2) / 12, bw = Math.min(26, (slot - 6) / sets.length - 2), y = (v) => T + (1 - v / max) * H, svg = canvas(host, W, full, title);
+        for (let v = 0; v <= max; v += tick) { el("line", { x1: L, x2: W - 2, y1: y(v), y2: y(v), stroke: "var(--line)" }, svg); text(svg, L - 6, y(v) + 4, `${v} h`, "end"); }
+        for (let m = 0; m < 12; m++) {
+          const mid = L + (m + .5) * slot;
+          text(svg, mid, full - 3, monthName(m, W > 520 ? "short" : "narrow"), "middle");
+          sets.forEach(([, ms, c], k) => { const h = ms[m].hours; if (h > 0) { const a = mid - (sets.length * (bw + 2) - 2) / 2 + k * (bw + 2), t = y(h), r = Math.min(4, y(0) - t, bw / 2); el("path", { d: `M${a} ${y(0)}V${t + r}Q${a} ${t} ${a + r} ${t}H${a + bw - r}Q${a + bw} ${t} ${a + bw} ${t + r}V${y(0)}Z`, fill: c }, svg); } });
+        }
+        hover(svg, W, full, (ev, x) => { if (!ev) return; const m = clamp(Math.floor((x - L) / slot), 0, 11); tip(ev, monthName(m, "long"), sets.map(([yr, ms]) => [ms[m].hours == null ? "no data" : `${ms[m].hours} h a day`, `${yr}${ms[m].days ? `, from ${many(ms[m].days, "day")}` : ""}`])); });
+      }));
+    }
 
     // ===================================================================== START
-    loadRooms().catch(e => say(e.message, true)).then(async () => {
-      const first = location.hash.slice(1);
-      if (PAGES[first] && first !== "home") api("overview").then(d => { $("status").innerHTML = `<span class="dot" style="--c:var(${d.ha_connected ? "--ok" : "--bad"})">${d.ha_connected ? "Connected" : "Not connected"}</span><span class="dot" style="--c:var(${d.dry_run ? "--warn" : "--ok"})">${d.dry_run ? "Dry run: lights untouched" : "Setting the lights"}</span>`; }).catch(() => {});
-      await go(PAGES[first] ? first : "home");
-    });
+    loadRooms().catch(e => say(e.message, true)).then(route);
   </script>
 </body>
 </html>

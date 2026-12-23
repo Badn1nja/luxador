@@ -1,0 +1,9 @@
+configuration:
+  dry_run:
+    name: Dry run
+    description: >-
+      On, Lantern only works out what it would do and leaves your lights alone. You can also switch this inside Lantern,
+      under General › Settings. Whichever you changed last counts.
+  tick_seconds:
+    name: Seconds between looks
+    description: How often Lantern looks at every room again. Presence and switches are picked up at the next look.

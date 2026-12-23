@@ -5,21 +5,22 @@ Lights that follow presence and darkness, learned from your house. Open it from 
 ## First start
 
 - Starts in **dry run**: it computes and logs what it would do, but never touches your bulbs. Leave it on
-  for the first week while Lantern records data, and turn it off on the Configuration tab when you're happy.
-- Add rooms on **Home**, from a Home Assistant area or by hand. Change them in **Setup**: sensors, lights, and spots in
-  the room such as a sofa or desk. The setup is stored in Lantern's
+  for the first week while Lantern records data. When you're happy, turn it off in **General › Settings** and pick the rooms
+  to start with.
+- Add rooms on **General › Overview**, from a Home Assistant area or by hand. Each room gets its own pages, with its lights,
+  its sensors, and spots in the room such as a sofa or desk. The setup is stored in Lantern's
   own database; there are no config files to edit. (An install from before v0.10 has its old room files imported
   once, then they are ignored.)
 - Each room needs **one light sensor**. Lantern works out the rest from it: how much is daylight and how much is your
   lamps, whether the room is dark, dim, bright or sunny, the highest and lowest in 24 hours, and when you'll next need
   light. If you already have a "24h max" sensor you can pick that too. With no sensor, or while it isn't reporting,
   Lantern goes by the height of the sun and says so.
-- If a sensor sits somewhere dim, give the room its own "dark" and "bright enough" points in **Setup › Sensors**.
+- If a sensor sits somewhere dim, give the room its own "dark" and "bright enough" points on its **Sensors** page.
 - Home Assistant access is automatic (Supervisor token); no URL or token needed.
 
 ## Turning a room on or off
 
-Every room on **Home** has a switch:
+Every room has a switch, on **General › Overview** and on its own **Now** page:
 
 | Choice | What it does | Until |
 |---|---|---|
@@ -31,10 +32,19 @@ Every room on **Home** has a switch:
 **Keep it on** or **Keep it off** makes it last until you change it. If you change one lamp by hand meanwhile, that lamp
 does what you set. With more than one room, **All off** and **All automatic** do them all, except rooms you leave alone.
 
-**Trying Lantern on real lights?** Set every room but one to *Leave alone*, then turn dry run off.
+**Trying Lantern on real lights?** When you turn dry run off, it asks which rooms to start with. Tick one; the others are
+set to *Leave alone*.
 
-**From Home Assistant:** *Setup › Room › Add it* makes a dropdown such as `input_select.lantern_living_room` with the same
+**From Home Assistant:** *Add it* on the room's **Settings** page makes a dropdown such as `input_select.lantern_living_room` with the same
 four choices. In an automation, use the action *Select: Select option* on it.
+
+## Setting a light
+
+On a room's **Lights** page, every light has a slider for brightness, and one for warm to cool if it can do that. **Every
+light** sets them all at once. A light goes to exactly what you choose, at any hour, and stays there until the room empties
+(if no sensor ever saw anyone: for six hours). **Back to automatic** lets go of it sooner.
+
+This needs dry run to be off, since in dry run nothing reaches your lights.
 
 ## States
 
@@ -42,50 +52,63 @@ A state is something a room does again and again, such as "Weekday evening, TV a
 room's own history, once something has happened on at least three days. None are made up. On **States** you can see when
 each one happens and what each light does then, as a share of what the curve would give.
 
-A state only sets the lights if you turn on **Let it set the lights**. Once one has proved itself, Home asks if you want
+A state only sets the lights if you turn on **Let it set the lights**. Once one has proved itself, the room's Now page asks if you want
 that: it has to have been right at least four times out of five, on at least six days, each judged by the other days. You can also rename it, change any light, say it's
 the same as another, or hide it. If Adaptive Lighting is installed, Lantern only learns which lights you use from old
 history, because it can't tell who chose the brightness.
 
-**Today** at the top of States shows what the room did so far and what's likely for the rest of the day; Home shows what's
+**Today** at the top of States shows what the room did so far and what's likely for the rest of the day; Now shows what's
 next. It also says how often that was right on days it hadn't seen, next to simply expecting your usual weekday or weekend
 day. It's only a forecast: it never changes a light. It needs three days of history, and gets a score after about six.
 
 ## The shape of the day
 
 The curve decides whether a room needs light. The shape of the day decides how bright it goes at each hour. It starts
-flat. Once a room has three days of history after dark, **Home** offers the shape its lights really had, and **Tune** lets
-you change any hour. Before and after the night, lights ease between the two levels.
+flat. Once a room has three days of history after dark, its **Now** page offers the shape its lights really had, and
+**Day** lets you change any hour. Before and after the night, lights ease between the two levels.
 
 ## Options
 
 | Option | What |
 |---|---|
-| `dry_run` | `true` = log only, `false` = drive the lights |
+| `dry_run` | On = log only, off = set the lights. The same switch as in General › Settings; the last change counts |
 | `tick_seconds` | How often rooms are re-evaluated |
 
 ## When you change a light yourself
 
-You win. The light goes to exactly what you set, at any hour, and drifts back slowly while you stay in the room. If you
-switch it off, it stays off until the room empties.
+In Home Assistant or at a switch, you win too. The light goes to exactly what you set, at any hour, and drifts back slowly
+while you stay in the room. If you switch it off, it stays off until the room empties. To have it stay put, set it in Lantern.
 
 ## Groups of lights
 
 If a room has a Home Assistant group as well as the lights in it, Lantern sets the lights and leaves the group alone, so
-no bulb is told two things at once. **Setup › Lights** shows which, and can take them out for you.
+no bulb is told two things at once. The room's **Lights** page shows which, and can take them out for you.
 
 ## One controller per light
 
 Take the lights Lantern controls out of Magic Areas, Adaptive Lighting and any automations. If something else keeps
-writing to them, *Home* says so. An automation that should switch a whole room can use the room's dropdown instead (see
+writing to them, *Overview* says so. An automation that should switch a whole room can use the room's dropdown instead (see
 *Turning a room on or off*).
 
 ## Pages
 
+**General** is about every room:
+
 | Page | Answers |
 |---|---|
-| Home | What is each room doing, why, and what's next? |
+| Overview | What is each room doing? Turn rooms on and off, and add one |
+| Light level | How bright, for how dark, and at night? |
+| Year | What do the seasons change? |
+| Settings | Is dry run on? What's kept? A copy of your settings |
+
+**Each room** has:
+
+| Page | Answers |
+|---|---|
+| Now | What is it doing, why, and what's next? |
+| Lights | Where is each light? Set it, choose what it does by itself, and see why it's at its level |
+| Sensors | Who's in, how bright is it, what's playing, and which spots are there? |
+| Day | How bright does this room go, hour by hour? |
+| States | What does it do again and again, and what do its lights do then? |
 | Charts | What happened, next to what was planned? |
-| States | What does this room do again and again, and what do its lights do then? |
-| Tune | How bright, when? |
-| Setup | Which sensors and lights belong to the room, and what history is there? |
+| Settings | Its name, its history, its switch in Home Assistant, and removing it |

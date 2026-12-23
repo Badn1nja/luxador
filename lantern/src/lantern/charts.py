@@ -137,7 +137,7 @@ class Charts:
         key = d.isoformat()
         changes = [{"minute": int(c["context"]["local"][11:13]) * 60 + int(c["context"]["local"][14:16]),
                     "role": c["role"], "from": c["from_pct"], "to": c["to_pct"],
-                    "who": "someone in Home Assistant" if c["kind"] == "user" else "a wall switch or other device"}
+                    "who": "you, in Lantern" if c.get("actor") == "you" else "someone in Home Assistant" if c["kind"] == "user" else "a wall switch or other device"}
                    for c in corrs if c["context"]["local"][:10] == key]
         sun = self._sun(d)
         return {"date": key, **cols, "changes": sorted(changes, key=lambda c: c["minute"]), "intentions": [],

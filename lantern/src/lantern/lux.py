@@ -69,7 +69,7 @@ def fit_lamp_gains(slots: list[dict[str, Any]], all_roles: list[str]) -> dict[st
             if s.get("lux_in") is not None and s.get("sun_elev") is not None and s["sun_elev"] < NIGHT_SUN
             and all((s.get("lights") or {}).get(r) is not None for r in roles)]
     if len(data) < MIN_ROWS:
-        return {"ok": False, "reason": f"only {len(data)} night slots with lux + light data (need {MIN_ROWS})", "n": len(data),
+        return {"ok": False, "reason": "it takes at least two hours after dark, with the lights in use, to learn this", "n": len(data),
                 "no_data": no_data}
     active = [r for r in roles if sum(1 for s in data if s["lights"][r] > 0) >= 6]  # a lamp must be seen on at night
     unseen = [r for r in roles if r not in active]
@@ -142,7 +142,7 @@ def daylight_points(slots: list[dict[str, Any]], all_roles: list[str], base: flo
 def fit_daylight(points: list[tuple[float, float]]) -> dict[str, Any]:
     """log(daylight) = log(A) + B·log(sin(sun)). Returns A, B, fit quality and the cloudy/bright spread."""
     if len(points) < MIN_ROWS:
-        return {"ok": False, "reason": f"only {len(points)} daytime slots with a lux reading (need {MIN_ROWS})", "n": len(points)}
+        return {"ok": False, "reason": "it takes at least two hours of daylight readings to learn this", "n": len(points)}
     xs = [math.log(math.sin(math.radians(e))) for e, _ in points]
     ys = [math.log(d) for _, d in points]
     coef = _lstsq([[1.0, x] for x in xs], ys, ridge=0.0)

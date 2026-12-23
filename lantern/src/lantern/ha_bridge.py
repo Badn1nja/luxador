@@ -61,6 +61,7 @@ class HABridge:
         # A bulb can report its progress all the way through a slow fade: entity -> (fade end, from %, to %)
         self._fades: dict[str, tuple[float, int, int]] = {}
         self._set_by: dict[str, str] = {}  # entity -> who last set its level (see classify_context, or 'lantern')
+        self._for_someone: set[str] = set()  # lights whose level someone chose, on Lantern's own page
         self._on_state_change = on_state_change
         self.time_zone: str | None = None
         self.latitude: float | None = None
@@ -287,7 +288,7 @@ class HABridge:
             self._last_sent.pop(entity_id, None)  # it comes back however it likes: tell it again
         elif abs(new_bri - old_bri) > 2 or (new_bri == 0) != (old_bri == 0):
             # Smaller moves are the bulb rounding its own report: the level still belongs to whoever set it
-            self._set_by[entity_id] = "lantern" if own else kind
+            self._set_by[entity_id] = kind if not own else "user" if entity_id in self._for_someone else "lantern"
         by = self._set_by.get(entity_id)
         self._capture(entity_id, {**new_state, "_by": by} if by else new_state)
 
@@ -314,6 +315,7 @@ class HABridge:
         for entity_id in eval_role.entities:
             if entity_id in eval_role.offline_entities:
                 continue
+            (self._for_someone.add if eval_role.by_person else self._for_someone.discard)(entity_id)
 
             st = self.states.get(entity_id, {})
             attrs = st.get("attributes", {})

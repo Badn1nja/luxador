@@ -122,7 +122,7 @@ Measured on a simulated month of live running, one room: the old 5-second tick l
 | `seasonal` (week × hour × daytype sums), `lts_hourly` | forever, about 1 MB per room |
 
 Slots that age out of the detail window are archived whole and folded into `seasonal` exactly once. The database is compacted weekly.
-Setup › History shows how much space it takes.
+General › Settings shows how much space it takes.
 
 ## The yearly model
 
@@ -147,7 +147,7 @@ still applies, and its state has a button to remove it.
 
 ## Locks: tunable, not a black box
 
-* **Seasonal lift** is tunable live on Tune, in the year card (sliders, saved in the database, over
+* **Seasonal lift** is tunable live in General › Year (sliders, saved in the database, over
   `settings.yaml`), with the arithmetic for today shown underneath.
 * The curve, each light and the seasonal settings have a **Keep these as they are** switch. A locked value can't be changed (not by a slider, a reset,
   or any future auto-tuning) until it is unlocked. Future inference only proposes changes to

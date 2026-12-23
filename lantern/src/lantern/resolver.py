@@ -311,7 +311,9 @@ def resolve_room(
             )
             continue
 
-        if not inputs.occupied and word != "on" and not (standard and pin and pin.get("mode") == "pinned" and not word):
+        punch = punches.get(role)
+        held = bool(punch) and (punch.off or punch.level is not None)
+        if not inputs.occupied and word != "on" and not (held and not punch.off) and not (standard and pin and pin.get("mode") == "pinned" and not word):
             roles_out[role] = RoleEvaluation(
                 role=role,
                 entities=entities,
@@ -446,7 +448,6 @@ def resolve_room(
 
         # 3. Apply Luxie Learned Baseline Offset + User Punching-Bag Residual
         # Only add learned/punch offsets if role is active (>0) or explicitly punched on
-        punch = punches.get(role)
         punch_residual = compute_punch_residual(punch, now)
         if standard and working_pct > 0 and ls.curve != "switch":  # limits are for what Lantern does, not for what people do
             low, high = ls.min_pct, min(ls.max_pct, lid)
@@ -469,7 +470,11 @@ def resolve_room(
         if offline:
             notes.append(f"Skipped offline bulbs cleanly: {', '.join(offline)}")
 
-        if (punch and punch.off) or (working_pct <= 0.0 and punch_residual <= 0.0):
+        if held:
+            final_pct, applied_learned = round(punch.level or 0), 0.0
+            if punch.kelvin:
+                working_color = ColorOutput(mode="kelvin", kelvin=punch.kelvin, rgb=kelvin_to_rgb(punch.kelvin), stage="by hand")
+        elif (working_pct <= 0.0 and punch_residual <= 0.0):
             final_pct = 0
             applied_learned = 0.0
         else:
@@ -488,15 +493,16 @@ def resolve_room(
             if overlay_delta or season:
                 trace.append({"stage": "layers", "out": round(working_pct, 1),
                               "note": ", ".join(n for n in notes if "easing" in n or "Winter" in n or "Season" in n) or "extras"})
-            if final_pct > 0 and not punch_residual and ls.curve != "switch":
+            if final_pct > 0 and not held and not punch_residual and ls.curve != "switch":
                 final_pct = int(max(low, min(high, final_pct)))  # the winter lift has limits too
             if round(limited) != round(working_pct):
                 trace.append({"stage": "clamp", "out": round(limited), "note": f"kept between {low:.0f}% and {high:.0f}%"})
-            if punch and punch.off:
-                trace.append({"stage": "manual", "out": 0, "note": "switched off by hand, until the room empties"})
+            if held:
+                trace.append({"stage": "manual", "out": final_pct, "note": ("switched off" if punch.off else f"set to {final_pct}%")
+                              + (" by you" if punch.actor == "you" else " by hand") + (", until the room empties" if inputs.occupied else "")})
             elif punch_residual:
                 trace.append({"stage": "manual", "out": final_pct, "note": f"changed by hand, {punch_residual:+.0f}% and wearing off"})
-            if pin and pin.get("mode") in ("pinned", "off") and not word:
+            if pin and pin.get("mode") in ("pinned", "off") and not word and not held:
                 final_pct = int(pin.get("brightness") or 0) if pin["mode"] == "pinned" else 0
                 if pin["mode"] == "pinned" and pin.get("kelvin"):
                     k = int(pin["kelvin"])
@@ -524,6 +530,7 @@ def resolve_room(
                 trace=trace,
             ),
             offline_entities=offline,
+            by_person=held,
         )
 
     return RoomEvaluation(

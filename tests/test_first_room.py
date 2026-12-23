@@ -52,5 +52,15 @@ def test_first_room_from_an_area(fresh):
     assert "lights" not in fresh.get("/api/house/areas").json()["areas"][0]["not_in_any_room"]
 
 
+def test_every_button_does_something():
+    """Whatever a button or control calls has to exist: the pages are put together from text, so nothing else would notice."""
+    page = WEB.read_text(encoding="utf-8")
+    does, on = set(re.findall(r"\bDO\.(\w+) = ", page)), set(re.findall(r"\bON\.(\w+) = ", page))
+    asked = set(re.findall(r"""\bbtn\((?:`[^`]*`|"[^"]*"|[^,()]|\([^()]*\))+, "(\w+)\"""", page)) | set(re.findall(r'data-do="(\w+)"', page))
+    assert asked - does == set() and len(asked) > 30
+    controls = set(re.findall(r'\bon: "(\w+)"', page)) | set(re.findall(r'data-on="(\w+)"', page))
+    assert controls - on == set() and len(controls) > 15
+
+
 def test_page_uses_no_browser_popups():
     assert not re.findall(r"\b(?:prompt|confirm|alert)\(", WEB.read_text(encoding="utf-8"))

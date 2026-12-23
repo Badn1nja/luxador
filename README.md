@@ -9,14 +9,15 @@ thing controlling each light. Learned from your house, never a black box.
 * **Remembers** what the house did: lights, presence, light level and TV, on a 5-minute grid, with who changed what.
 * **Learns** what goes together and what you change by hand, and turns it into suggestions. Never changes anything silently.
 * **Switches** whole rooms: automatic, on, off or leave alone, from Lantern or from Home Assistant.
+* **Sets** any light yourself, from the room's own page, until the room empties.
 * **Lights** each room: presence × darkness → the curve → each light's settings. It explains every level it sets.
 
 ## Install as a Home Assistant app
 
 1. **Settings › Apps › App store › ⋮ › Repositories**, add `https://github.com/Badn1nja/luxador`.
 2. Install **Lantern**, start it, and open **Lantern** from the sidebar.
-3. It starts in **dry run**: Lantern computes and logs, but never touches a bulb until you turn that off.
-4. On **Home**, add a room from one of your Home Assistant areas.
+3. It starts in **dry run**: Lantern computes and logs, but never touches a bulb until you turn that off, in **General › Settings**.
+4. On **General › Overview**, add a room from one of your Home Assistant areas.
 
 ## How it's built
 

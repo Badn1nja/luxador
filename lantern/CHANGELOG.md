@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.31.0
+
+**Every room has its own page, and you can set the lights yourself.**
+
+- **A new layout.** Along the top: General, then each room. Under it, what you can look at: a room has Now, Lights,
+  Sensors, Day, States, Charts and Settings. General has Overview, Light level, Year and Settings. What counts for every room
+  is only in General, and what's about one room is only in that room. Home, Tune and Setup are gone; everything on them moved.
+- **Set the lights.** On a room's Lights page every light has a slider for brightness, one for warm to cool if it can do
+  that, and "Back to automatic". Now has one slider for every light in the room. A light stays where you put it until the
+  room empties, also after a restart, and Lantern learns from it like from any change you make.
+- **Dry run is a switch in Lantern**, under General › Settings. Turning it off asks which rooms to start with; the others
+  are left alone. It used to be only on the Configuration tab in Home Assistant, which still works: the last change counts.
+- What each light does by itself, and why it's at its level, are now with the light.
+- Your own habits for "dark" and "bright enough" are now used for the room they were learned in, not for every room.
+
 ## 0.30.0
 
 **Turn whole rooms on and off.** Every room on Home now has one switch with four choices:

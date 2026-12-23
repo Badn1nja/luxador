@@ -16,7 +16,7 @@ import uvicorn
 import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .datalab import RANGES, DataLab
 from .places import Controls, Mode, Places, Until
@@ -53,6 +53,7 @@ from .groups import bulbs_of, doubles
 from .rhythm import Shape
 from .room_states import RoomStates, StateEdit, StateRef
 from .readings import Readings, combine_media, number
+from .remote import Remote
 from .structure import Structure, StructureError, propose_room
 from .presence import PresenceSnapshot, PresenceTracker
 from .resolver import evaluate_overlay_condition, resolve_room
@@ -177,7 +178,12 @@ class EngineRuntime:
             on_external_light_change=self._handle_external_light_change,
             on_state_change=self._state_seen,
         )
+        m = self.echo.load_model("_house", "dry_run")
+        chosen = json.loads(m[1]) if m else {}
+        if chosen.get("option") == self.settings["dry_run"]:  # chosen on the page, and not changed in Home Assistant since
+            self.bridge.dry_run = chosen["on"]
         self.controls = Controls(self)
+        self.remote = Remote(self)  # lights someone set on the page
         self.datalab = DataLab(self.echo, self.rooms, self.settings, self.bridge)
         self.last_active_at: dict[str, datetime] = {}
         self._live_state_cache: dict[str, dict[str, Any] | None] = {}
@@ -214,6 +220,16 @@ class EngineRuntime:
         self.echo.log_causal_event(area, "(area)", 0, 0, by, {
             "on": "Switched on", "off": "Switched off", "alone": "Left alone from now on", "auto": "Automatic again"}[mode]
             + ("" if not now or mode == "alone" else ", until someone changes it" if now.until == "changed" else ", until the room empties"))
+
+    def ask_now(self, area: str) -> None:
+        """Someone is waiting for this room: next time round, get there quickly."""
+        self._at_once.add(area)
+
+    def set_dry_run(self, on: bool) -> None:
+        self.bridge.dry_run = on
+        self.echo.save_model("_house", "dry_run", json.dumps({"on": on, "option": self.settings["dry_run"]}))
+        self.bridge.forget(self.lights())  # nothing "sent" in dry run ever got there
+        logger.info("Dry run is %s", "on: the lights are left untouched" if on else "off: Lantern sets the lights")
 
     def _handle_external_light_change(
         self, entity_id: str, old_bri: int, new_bri: int, kind: str, actor: str, ctx_id: str = ""
@@ -733,15 +749,13 @@ class EngineRuntime:
             ended = self.places.step(rname, here.occupied)
             if ended:
                 self.echo.log_causal_event(rname, "(area)", 0, 0, "flint", f"Automatic again: {ended}")
+            self.remote.step(rname, here.occupied, now)
             eased = self.step_intention(rname)
             at_once = rname in self._at_once
             self._at_once.discard(rname)
             data = self.evaluate_room(rname, now=now)
             ev = data["evaluation"]
             inputs = data["inputs"]
-            if not inputs["occupied"] and self.places.mode(rname) != "on":  # off by hand was for this visit
-                for role in [r for r, p in self.punches.get(rname, {}).items() if p.off]:
-                    del self.punches[rname][role]
 
             # Animated schemas run off time-in-mode: restart the clock when the overlay set / state changes
             key = (tuple(ev["active_overlays"]), inputs.get("learned_state"))
@@ -843,6 +857,17 @@ class HouseSwitchBody(BaseModel):
 
 class ControlBody(BaseModel):
     on: bool
+
+
+class LightBody(BaseModel):
+    light: str | None = None  # None = every light in the room
+    level: float | None = Field(None, ge=0, le=100)
+    kelvin: int | None = Field(None, ge=1500, le=10000)
+
+
+class DryRunBody(BaseModel):
+    on: bool
+    rooms: list[str] | None = None  # turning it off: the rooms Lantern sets the lights in. The others are left alone
 
 
 class PunchRequest(BaseModel):
@@ -961,6 +986,43 @@ async def room_switch(room_name: str, body: SwitchBody) -> dict[str, Any]:
     await runtime.tick_once()
     said = runtime.places.said.get(room_name)
     return {"said": said.model_dump(mode="json") if said else None}
+
+
+@app.get("/api/rooms/{room_name}/lights")
+def room_lights(room_name: str) -> dict[str, Any]:
+    """Where every light is, where Lantern would have it, and what can be set."""
+    _room_or_404(room_name)
+    said = runtime.places.said.get(room_name)
+    return {"lights": runtime.remote.rows(room_name), "dry_run": runtime.bridge.dry_run, "ha_connected": runtime.bridge.connected,
+            "occupied": runtime.current_inputs(room_name).occupied, "said": said.model_dump(mode="json") if said else None}
+
+
+@app.post("/api/rooms/{room_name}/lights")
+async def set_room_lights(room_name: str, body: LightBody) -> dict[str, Any]:
+    """Set one light, or all of them, until the room empties. Without a level or a warmth: back to automatic."""
+    _room_or_404(room_name)
+    rows = {r["light"]: r for r in runtime.remote.rows(room_name)}
+    if body.light is not None and body.light not in rows:
+        raise HTTPException(404, f"Unknown light: {body.light}")
+    lights = [n for n, r in rows.items() if (body.light in (None, n)) and not r["hands_off"]]
+    if not lights:
+        raise HTTPException(400, "Lantern is set to leave " + ("this light" if body.light else "these lights") + " alone")
+    runtime.remote.set(room_name, lights, body.level, body.kelvin)
+    await runtime.tick_once()
+    return await asyncio.to_thread(room_lights, room_name)
+
+
+@app.post("/api/house/dry_run")
+async def house_dry_run(body: DryRunBody) -> dict[str, Any]:
+    """Let Lantern set the lights, in the rooms you pick, or have it only watch again."""
+    if not body.on and body.rooms is not None:
+        for r in runtime.rooms:
+            mode = runtime.places.mode(r)
+            if (r in body.rooms) == (mode == "alone"):
+                runtime.say(r, "auto" if mode == "alone" else "alone")
+    runtime.set_dry_run(body.on)
+    await runtime.tick_once()
+    return {"dry_run": runtime.bridge.dry_run, "left_alone": [r for r in runtime.rooms if runtime.places.mode(r) == "alone"]}
 
 
 @app.post("/api/house/switch")
