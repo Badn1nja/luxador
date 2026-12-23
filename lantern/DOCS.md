@@ -27,6 +27,10 @@ A state only sets the lights if you turn on **Let it set the lights**. You can a
 the same as another, or hide it. If Adaptive Lighting is installed, Lantern only learns which lights you use from old
 history, because it can't tell who chose the brightness.
 
+**Today** at the top of States shows what the room did so far and what's likely for the rest of the day; Home shows what's
+next. It also says how often that was right on days it hadn't seen, next to simply expecting your usual weekday or weekend
+day. It's only a forecast: it never changes a light. It needs three days of history, and gets a score after about six.
+
 ## The shape of the day
 
 The curve decides whether a room needs light. The shape of the day decides how bright it goes at each hour. It starts
@@ -49,7 +53,7 @@ writing to them, *Home* says so.
 
 | Page | Answers |
 |---|---|
-| Home | What is each room doing, and why? |
+| Home | What is each room doing, why, and what's next? |
 | Charts | What happened, next to what was planned? |
 | States | What does this room do again and again, and what do its lights do then? |
 | Tune | How bright, when? |

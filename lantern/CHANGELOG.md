@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.2
+
+- **New: what to expect today.** States shows what the room did so far and what's likely for the rest of the day, and Home
+  shows what's next. It goes by past days like today, or by your usual weekday or weekend day if that has proved better.
+- It says how often it was right on days it hadn't seen. It never changes a light by itself.
+- Home's strip leaves out the hours when nobody is likely to be in and up.
+
 ## 0.20.1
 
 - **Fixed:** once an hour Lantern stood still while it worked your history out again, for 15 seconds or more on a small

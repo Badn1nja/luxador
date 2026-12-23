@@ -107,6 +107,7 @@
     .hours button:hover { color: var(--blue-hi); }
     .hours .quiet { color: var(--muted); font-size: .84rem; }
     .cells { display: grid; grid-template-columns: repeat(24, 1fr); gap: 1px; height: 22px; }
+    .cells i.now { border-left: 2px solid var(--text); }
     .cells i { background: var(--off); } .cells i:first-child { border-radius: 4px 0 0 4px; } .cells i:last-child { border-radius: 0 4px 4px 0; }
     .ticks { display: grid; grid-template-columns: repeat(4, 1fr); font-size: 11px; color: var(--muted); }
     @media (max-width: 640px) { .hours { grid-template-columns: minmax(0, 1fr); gap: 0; } .hours .cells { margin-bottom: 8px; } .hours .corner { display: none; } }
@@ -492,11 +493,13 @@
       if (c.make) paint(box(), c.make());
       if (c.at > Date.now() - 300000) return;
       c.at = Date.now();
-      const d = await api(`rooms/${id}/charts/days?days=1`).catch(() => null);
+      const [d, t] = await Promise.all([api(`rooms/${id}/charts/days?days=1`).catch(() => null), api(`rooms/${id}/today`).catch(() => null)]);
       if (!d) return;
       const day = d.days[0], now = new Date(), min = now.getHours() * 60 + now.getMinutes(), from = Math.floor(min / d.step);
-      const vals = day.plan.map((p, i) => i < from ? day.actual[i] : p);
-      c.make = () => strips({ rows: [{ vals }], step: d.step, high: 18, now: min, from, label: "Light through today: recorded so far, then planned", tip: (i) => [[vals[i] == null ? "nothing recorded" : FMT.pct(vals[i]), i < from ? "brightest light" : "planned, if someone's in"]] }) + `<p class="sub">Today so far, then what's planned</p>`;
+      const inside = (i) => t?.ready ? t.inside[Math.floor(i * d.step / t.step)] : null, out = (i) => inside(i) != null && inside(i) < .5, next = t?.ready && t.coming[0];
+      const vals = day.plan.map((p, i) => i < from ? day.actual[i] : out(i) ? 0 : p);
+      c.make = () => strips({ rows: [{ vals }], step: d.step, high: 18, now: min, from, label: `Light through today: recorded so far, then ${t?.ready ? "expected" : "planned"}`, tip: (i) => i < from ? [[vals[i] == null ? "nothing recorded" : FMT.pct(vals[i]), "brightest light"]] : [[FMT.pct(day.plan[i] || 0), "planned, if someone's in"], ...(inside(i) == null ? [] : [[FMT.pct(inside(i) * 100), "chance someone's in and up"]])] })
+        + `<p class="sub">Today so far, then what's ${t?.ready ? "likely" : "planned"}${next ? `. Next: ${esc(next.name)}, ${soon(next)} (${FMT.pct(next.chance * 100)} likely)` : ""}</p>`;
       if (live()) paint(box(), c.make());
     }
 
@@ -668,7 +671,32 @@
     }
 
     // ===================================================================== STATES
-    const ST = { data: null };
+    // One row per thing the room does, one cell per hour. `now` = the first hour that's still to come.
+    function hourRows(rows, tips, now) {
+      const paintOf = (r, v) => v > .02 ? ` style="background:${r.kind ? `rgba(151,163,179,${(.12 + v * .5).toFixed(2)})` : blue(v)}"` : "";
+      const cells = (r) => `<div class="cells">${r.hours.map((v, h) => `<i${h === now ? ` class="now"` : ""}${paintOf(r, v)} data-tip="${esc(JSON.stringify([`${hm(h * 60)}–${hm(h * 60 + 60)}`, ...tips(r, h)]))}"></i>`).join("")}</div>`;
+      return `<div class="hours">${rows.map(r => `${r.kind || r.k == null ? `<span class="quiet">${esc(r.name)}</span>` : `<button data-do="stShow" data-k="${r.k}">${esc(r.name)}</button>`}${cells(r)}`).join("")}<span class="corner"></span><div class="ticks">${[0, 6, 12, 18].map(h => `<span>${hm(h * 60)}</span>`).join("")}</div></div>`;
+    }
+    const soon = (c) => c.now ? "any time now" : `from about ${c.at}`;
+    async function stToday(live, room) {
+      const d = await api(roomPath("today")).catch(() => null);
+      if (!live() || !$("today")) return;
+      ST.today[room] = d?.ready ? stTodayCard(d) : "";
+      paint($("today"), ST.today[room]);
+    }
+    function stTodayCard(d) {
+      const rows = d.rows.map(r => ({ ...r, k: r.kind ? null : ST.data.states.findIndex(s => s.name === r.name), hours: r.happened.map((v, h) => h < d.now ? v : r.ahead[h]) }));
+      const pct = (v, none) => v == null ? none : FMT.pct(v * 100), s = d.score, best = s && FMT.pct(s[d.by] * 100);
+      const tips = (r, h) => h < d.now ? [[pct(r.happened[h], "not recorded yet"), `of the time: ${r.name}`], [pct(r.guess[h], "no idea"), "expected at the start of the day"]] : [[pct(r.ahead[h], "no idea"), `of days like this: ${r.name}`]];
+      const how = !s ? "It's too early to say how often this is right. That takes a few more days of history."
+        : d.by === "alike" ? `This goes by the days most like today. Tried out on the last ${many(s.days, "day")}, it was right about ${best} of the rest of the day. Just expecting the usual ${WEEKPART()} would have been right about ${FMT.pct(s.usual * 100)}.`
+        : `This goes by your usual ${WEEKPART()}. Tried out on the last ${many(s.days, "day")}, that was right about ${best} of the rest of the day, and looking for days like today did no better (${FMT.pct(s.alike * 100)}).`;
+      return card("Today", "Left of the white line is what happened. Right of it is what to expect: brighter means more likely.", `${hourRows(rows, tips, d.now)}
+        ${d.coming.length ? d.coming.slice(0, 3).map(c => `<div class="item"><div><b>${esc(c.name)}</b><small>${soon(c)}</small></div><span class="chip">${FMT.pct(c.chance * 100)} likely</span></div>`).join("") : `<p class="sub">No state stands out as likely for the rest of today.</p>`}
+        <p class="sub">${how} It never changes a light by itself.</p>`);
+    }
+    const WEEKPART = () => [0, 6].includes(new Date().getDay()) ? "weekend day" : "weekday";
+    const ST = { data: null, today: {} };
     const hoursSay = (s) => esc(nice(s)).replace(/(\d\d)–(\d\d)/g, "$1:00–$2:00");
     const lastsSay = (m) => m >= 90 ? `${Math.round(m / 30) / 2} hours` : `${m} minutes`;
     const refOf = (s) => ({ id: s.id, key: s.id ? null : s.key });
@@ -677,16 +705,17 @@
       if (!live()) return;
       ST.data = d;
       const rows = [...d.states.filter(s => s.days).map((s, k) => ({ ...s, k: d.states.indexOf(s) })), ...d.other];
-      const cells = (r) => `<div class="cells">${r.hours.map((v, h) => `<i ${v > .02 ? `style="background:${r.kind ? `rgba(151,163,179,${(.12 + v * .5).toFixed(2)})` : blue(v)}"` : ""} data-tip="${esc(JSON.stringify([`${hm(h * 60)}–${hm(h * 60 + 60)}`, [FMT.pct(v * 100), `of the time: ${r.name}`]]))}"></i>`).join("")}</div>`;
       const empty = d.days < 3 ? `<div class="note"><b>Not enough history yet</b><p class="sub">Something has to happen on at least three days before it counts. Bring in what Home Assistant remembers, or give it a few days.</p>${IMPORT()}</div>`
         : `<div class="note"><b>Nothing repeats clearly enough yet</b><p class="sub">Lantern looks again every hour, as more history comes in.</p></div>`;
-      paint($("page"), `${d.states.some(s => s.days) ? card("A usual day", `From ${many(d.days, "day")} of history. Brighter means more of that hour. Nobody made these up: they are what this room is seen to do.`, `<div class="hours">${rows.map(r => `${r.kind ? `<span class="quiet">${esc(r.name)}</span>` : `<button data-do="stShow" data-k="${r.k}">${esc(r.name)}</button>`}${cells(r)}`).join("")}<span class="corner"></span><div class="ticks">${[0, 6, 12, 18].map(h => `<span>${hm(h * 60)}</span>`).join("")}</div></div>`) : empty}
+      const room = V.room;
+      paint($("page"), `<div id="today">${ST.today[room] || ""}</div>${d.states.some(s => s.days) ? card("A usual day", `From ${many(d.days, "day")} of history. Brighter means more of that hour. Nobody made these up: they are what this room is seen to do.`, hourRows(rows, (r, h) => [[[FMT.pct(r.hours[h] * 100), `of the time: ${r.name}`]]])) : empty}
         ${d.brightness_unsure ? `<div class="note"><b>Some of these only know on and off</b><p class="sub">Something else, probably Adaptive Lighting, was setting the brightness, so it isn't taken as what you like. Change a light yourself in Home Assistant and it counts.</p></div>` : ""}
         ${d.states.length ? `<div class="row"><p class="sub" style="flex:1 1 300px">Open one to see what each light does then. 100% is what the curve would give at that moment, so 50% is half of it, on a dull day as much as on a dark night.</p></div>${d.states.map((s, k) => stCard(s, k)).join("")}` : ""}
         ${card("Missing one?", "Set the lights how you like them, then save that as a state.", `<div class="acts">${btn("Remember the lights as they are now", "stRemember")}</div>
           ${d.hidden.length ? fold("st-hidden", `Hidden (${d.hidden.length})`, d.hidden.map(s => `<div class="item"><div><b>${esc(s.name)}</b><small>${hoursSay(s.when || "")}</small></div>${btn("Bring back", "stHide", { ref: refOf(s), off: 1 }, "mini")}</div>`).join("")) : ""}
           ${fold("st-signals", "What goes together in this room", `<div id="signals" class="sub">Loading…</div>`)}`)}`);
       signals(live);
+      stToday(live, room);
     }
     function stCard(s, k) {
       const ref = refOf(s), sub = [s.when ? hoursSay(s.when) : s.everywhere ? "Used in every room" : "Saved by you", s.days ? `${many(s.days, "day")}, about ${lastsSay(s.minutes_a_day)} each` : ""].filter(Boolean).join(" · ");

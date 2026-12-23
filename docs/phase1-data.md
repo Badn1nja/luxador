@@ -54,7 +54,14 @@ Rule labels are scaffolding: they name what a learned pattern mostly is (its maj
 
 ## 1.4 Prediction: kept simple
 
-Two honest tools, no hidden model:
+Three honest tools, no hidden model:
+
+* **Today's forecast** (`forecast.py`): each past day is 96 quarter hours, each with the state the room was in (or nobody in,
+  asleep, not sorted). Past days are weighed by how much they're like today: same weekday 1, other day of the same kind
+  0.6, weekday against weekend 0.05; halved every 28 days; and down to a twentieth when the last three hours went
+  differently. The chance of something is the weighted share of days that had it. To know if that's any good, each of
+  the last 28 days is forecast again at 06:00, 12:00 and 18:00 from only the days before it, and so is the plain guess
+  "the usual weekday, or weekend day, at this time". The one that was right more often is used; both scores are shown.
 
 * **What goes together** (`together.py`): every signal as yes/no per 5 minutes. For each one: what's usually
   true at the same time (P(B | A) and lift), its usual hours per weekday/weekend, when it typically starts

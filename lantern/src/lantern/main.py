@@ -46,6 +46,7 @@ from .echo import EchoStore
 from .intentions import DAYS as WEEKDAYS
 from .intentions import IntentionEngine, IntentionError
 from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs
+from .forecast import Forecast
 from .found import Found
 from .rhythm import Shape
 from .room_states import RoomStates, StateEdit, StateRef
@@ -171,6 +172,7 @@ class EngineRuntime:
         self.darkness_ema: dict[str, tuple[float, datetime]] = {}
         self.found = Found(self)  # states seen in the history
         self.states = RoomStates(self)
+        self.forecast = Forecast(self)  # what today is likely to look like
         self.shape = Shape(self)
         self.light_learned = Kept(self.datalab.redoing.__contains__)  # what Readings learned
         self.datalab.look_again, self.datalab.on_rebuilt = self._look_again, self.states.refresh
@@ -608,6 +610,7 @@ class EngineRuntime:
     def _look_again(self, room: str) -> None:
         """A room's history was redone: work out everything that comes from it, before anyone needs it."""
         self.found.room(room, fresh=True)
+        self.forecast.learn(room)
         self.shape.learned(room, fresh=True)
         Readings(self, room).learned(fresh=True)
 
@@ -929,6 +932,13 @@ async def room_state_choose(room_name: str, ref: StateRef) -> dict[str, Any]:
     _room_or_404(room_name)
     _states(runtime.states.choose, room_name, ref)
     return await asyncio.to_thread(room_state_now, room_name)
+
+
+@app.get("/api/rooms/{room_name}/today")
+def room_today(room_name: str) -> dict[str, Any]:
+    """What the room did today, what to expect from the rest of it, and how often such a forecast is right."""
+    _room_or_404(room_name)
+    return runtime.forecast.today(room_name)
 
 
 @app.post("/api/rooms/{room_name}/guess")

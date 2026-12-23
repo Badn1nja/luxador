@@ -90,7 +90,7 @@ New work has to pass all of these. If it can't, it waits.
 |---|---|
 | **Home** | Each room now, its state, what Lantern would like to ask, what changed and why, adding a room |
 | **Charts** | Day, week and year: what happened next to what was planned |
-| **States** | What the room does through a usual day, each state's lights, and the evidence behind them |
+| **States** | Today and what to expect from it, what the room does through a usual day, each state's lights, and the evidence behind them |
 | **Tune** | The shape of the day, the curve, each light, "why, right now", lamps and daylight, the year |
 | **Setup** | The room and its spots, sensors (with live readings), lights, history (import, storage, backup) |
 
@@ -107,7 +107,8 @@ A state joins what used to be two things: patterns Lantern learned and intention
 
 1. **Find and use** *(built, v0.20.0)*: a room's states are read from its history, each light with its own level. You can
    rename one, change it, or let it set the lights.
-2. **Predict**: today's expected states next to what happened, scored against "same as usual at this time".
+2. **Predict** *(built, v0.20.2)*: States and Home show what to expect from the rest of today, next to what happened, with
+   how often such a forecast was right (`forecast.py`, see phase1-data 1.4). It's only shown; it never sets a light.
 3. **Act**: it offers to let a state set the lights only once it's reliably right about it.
 
 ## Charts (built)

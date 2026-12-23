@@ -249,7 +249,7 @@ def find(slots: list[dict[str, Any]], model: dict[str, Any], roles: list[str], a
         if seen[c["name"]] > 1:
             c["name"] = f"{c['name'][:26]} ({c['time'].split(',')[0]})"
     return {"states": states, "other": [{"kind": k, "name": v, "hours": share(k)} for k, v in OTHER.items() if any(hours[k])],
-            "days": len({s["slot"][:10] for s in slots})}
+            "why": why, "days": len({s["slot"][:10] for s in slots})}
 
 
 def pick(found: list[dict[str, Any]], *keys: list[float]) -> dict[str, Any] | None:
@@ -288,7 +288,7 @@ class Found:
         rt = self.rt
         house = rt.house_model()
         rm = house.rooms.get(room) if house else None
-        out: dict[str, Any] = {"states": [], "other": [], "days": 0}
+        out: dict[str, Any] = {"states": [], "other": [], "why": {}, "days": 0}
         if rm and rm.engine == "standard" and model:
             ch = Charts(rt, room, every=True)
             adjustable = {r for r, ls in rm.lights.items() if ls.curve not in ("fixed", "switch")}

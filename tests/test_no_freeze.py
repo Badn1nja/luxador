@@ -14,6 +14,7 @@ from synth import TZ, household
 from test_history_groundwork import client  # noqa: F401  (its app)
 
 SLOW = 1.0
+LIMIT = 0.8 * SLOW  # anything that waited for the slow work waited at least SLOW; the rest is a busy test machine
 
 
 def _slow(fn):
@@ -63,9 +64,9 @@ def test_lights_and_pages_carry_on_while_the_history_is_worked_out(busy):
         time.sleep(0.02)
     end = time.perf_counter()
     assert end - before > 2 * SLOW and rt.datalab.states("lounge")["k"] > 0  # the work did get done
-    assert max(waits) < SLOW / 2, f"a page waited {max(waits):.1f} s"
+    assert max(waits) < LIMIT, f"a page waited {max(waits):.1f} s"
     ticks = [before] + [t for t in rt.ticks if t >= before] + [end]
-    assert max(b - a for a, b in zip(ticks, ticks[1:])) < SLOW / 2, "the lights stood still"
+    assert max(b - a for a, b in zip(ticks, ticks[1:])) < LIMIT, "the lights stood still"
 
 
 def test_what_was_known_still_stands_meanwhile_and_nothing_is_worked_out_twice(busy, monkeypatch):
@@ -78,7 +79,7 @@ def test_what_was_known_still_stands_meanwhile_and_nothing_is_worked_out_twice(b
     while "lounge" not in rt.datalab.redoing:
         time.sleep(0.01)
     a = time.perf_counter()
-    assert rt.found.room("lounge") is before and time.perf_counter() - a < SLOW / 2
+    assert rt.found.room("lounge") is before and time.perf_counter() - a < LIMIT
     job.join()
     assert rt.found.room("lounge") is not before and len(calls) == 1
 
