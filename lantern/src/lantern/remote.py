@@ -41,7 +41,7 @@ class Remote:
         for light, p in list(mine.items()):
             if occupied:
                 p.seen = True
-            elif self.rt.places.mode(room) == "on":
+            elif self.rt.word(room, light) == "on":
                 continue
             elif p.off or (p.level is not None and (p.seen or now - p.pushed_at > timedelta(hours=ON_HOURS))):
                 del mine[light]

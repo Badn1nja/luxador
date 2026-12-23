@@ -116,6 +116,10 @@ class RoomConfig(BaseModel):
     rules: list[ParsedRule] = Field(default_factory=list)
     overlays: list[OverlayConfig] = Field(default_factory=list)
 
+    def spot_of(self, light: str) -> str:
+        """The spot this light belongs to, or "" for the room in general."""
+        return next((name for name, z in self.presence.zones.items() if light in z.lights), "")
+
 
 class PunchState(BaseModel):
     """What someone did to a light by hand: a difference that wears off, a level that's held, or off. The last two are

@@ -416,7 +416,7 @@
       day: { name: "Day", sub: "How bright this room goes, hour by hour.", load: pgDay },
       states: { name: "States", sub: "What this room does again and again, worked out from its own history.", load: states },
       charts: { name: "Charts", sub: "What the lights did, next to what Lantern had planned.", load: charts },
-      settings: { name: "Settings", sub: "Its name, its history, and its switch in Home Assistant.", load: pgRoom },
+      settings: { name: "Settings", sub: "Its name, its history, and its switches in Home Assistant.", load: pgRoom },
     };
     const tabs = () => V.room ? ROOM : GENERAL;
     const at = (id, tab) => id ? `#room/${id}/${tab}` : `#general/${tab}`;
@@ -482,7 +482,7 @@
       const rooms = await ask("Which rooms should Lantern set the lights in?\n\nIt starts right away. Rooms you don't tick are left alone, until you change that with their switch.\n\nIf Adaptive Lighting, Magic Areas or an automation runs the same lights, switch that off for them first, or they'll fight.",
         { ok: "Start", tick: d.rooms.map(r => [r.room, r.friendly_name, V.room ? r.room === V.room : !alone(r)]) });
       if (!rooms) return;
-      if (!rooms.length) throw new Error("Tick at least one room, or leave dry run on.");
+      if (!rooms.length && !d.rooms.some(r => alone(r) && r.spots.some(s => s.mode !== "alone"))) throw new Error("Tick at least one room, or leave dry run on.");
       await api("house/dry_run", { on: false, rooms });
       await loadRooms(); say("Lantern sets the lights now."); await refresh();
     };
@@ -501,14 +501,14 @@
       }
       paint($("rooms"), d.rooms.map(r => {
         const now = roomNow(r, {}), n = roomAsks(r);
-        return card(`<a href="${esc(at(r.room, "now"))}">${esc(r.friendly_name)}</a>`, "", `${roomFacts(r, d)}${d.ha_connected ? roomSwitch(r) + `<p class="sub">${now[0]}. ${now[1]}</p>` : ""}
+        return card(`<a href="${esc(at(r.room, "now"))}">${esc(r.friendly_name)}</a>`, "", `${roomFacts(r, d)}${d.ha_connected ? roomSwitch(r) + `<p class="sub">${now[0]}. ${now[1]}</p>${r.spots.filter(s => s.said).map(s => `<p class="sub"><b>${esc(nice(s.spot))}</b>: ${spotNow(s, r)}</p>`).join("")}` : ""}
           ${n ? `<div class="acts">${link(n > 1 ? `${n} questions for you` : "A question for you", r.room, "now", "mini")}</div>` : ""}`, roomChip(r, d));
       }).join(""));
       $("rooms").hidden = !d.rooms.length;
       const alone = d.rooms.filter(r => r.said?.mode === "alone"), rest = d.rooms.length - alone.length;
       $("all").hidden = !(d.ha_connected && rest > 1);
       paint($("all"), $("all").hidden ? "" : card("", "", `<div class="item wrap plain"><div><b>${alone.length ? `The ${many(rest, "room")} Lantern runs` : "Every room"}</b><small>A room that's empty comes on again when someone walks in.</small></div>
-        <div class="acts">${btn("All off", "sayAll", { mode: "off" })}${btn("All automatic", "sayAll", { mode: "auto" }, "", d.rooms.some(r => r.said && r.said.mode !== "alone") ? "" : "disabled")}</div></div>`));
+        <div class="acts">${btn("All off", "sayAll", { mode: "off" })}${btn("All automatic", "sayAll", { mode: "auto" }, "", d.rooms.some(r => (r.said && r.said.mode !== "alone") || r.spots.some(s => s.said && ["on", "off"].includes(s.said.mode))) ? "" : "disabled")}</div></div>`));
       if (d.rooms.length) homeLog(live, d.rooms);
     }
 
@@ -533,7 +533,23 @@
       return d.ha_connected ? `<div class="facts">${facts.map(([b, l]) => `<div><b>${esc(b)}</b><small>${esc(l)}</small></div>`).join("")}</div>` : "";
     }
     const roomChip = (r, d) => d.ha_connected ? `<span class="chip ${r.occupied ? "on" : ""}">${r.occupied ? "Someone in" : "Empty"}</span>` : "";
-    const roomSwitch = (r) => `<div class="seg wide" role="group" aria-label="${esc(r.friendly_name)}: all its lights">${SAID.map(([k, l]) => btn(l, "say", { room: r.room, mode: k }, "", `aria-pressed="${(r.said?.mode || "auto") === k}"`)).join("")}</div>`;
+    const switchOf = (name, mode, d) => `<div class="seg wide" role="group" aria-label="${esc(name)}">${SAID.map(([k, l]) => btn(l, "say", { ...d, mode: k }, "", `aria-pressed="${mode === k}"`)).join("")}</div>`;
+    const roomSwitch = (r) => switchOf(`${r.friendly_name}: all its lights`, r.said?.mode || "auto", { room: r.room });
+    // ---- spots: parts of a room with lights of their own
+    const AS = (m) => m === "alone" ? "left alone" : m;
+    function spotNow(s, r) {
+      const q = s.said, keep = q?.until === "changed";
+      return !q ? (r.said ? `Goes with the room: ${AS(s.mode)}.` : s.own ? "Its lights come on when someone's right there." : "Its lights come on with the room.")
+        : q.mode === "auto" ? `Automatic, while the rest of the room is ${AS(r.said?.mode)}.`
+        : q.mode === "alone" ? "Lantern doesn't touch its lights until you change it."
+        : `${nice(q.mode)}, until ${keep ? "you change it" : q.mode === "on" ? "the room empties, or for six hours at most" : "the room empties"}.`;
+    }
+    const spotCard = (r) => card("Spots", "Parts of this room, each with its own switch. Switching the whole room switches them too, except one you leave alone.", r.spots.map(s => {
+      const me = { room: r.room, spot: s.spot }, q = s.said;
+      return `<div class="item" style="display:block"><div class="row"><div><b>${esc(nice(s.spot))}</b><small class="sub">${s.on_now} of ${many(s.total, "light")} on</small></div>${s.occupied == null ? "" : `<span class="chip ${s.occupied ? "on" : ""}">${s.occupied ? "Someone there" : "Nobody there"}</span>`}</div>
+        ${switchOf(`${nice(s.spot)}: all its lights`, s.mode, me)}
+        <div class="row"><p class="sub">${spotNow(s, r)}</p>${q?.until === "empty" ? btn(q.mode === "on" ? "Keep it on" : "Keep it off", "say", { ...me, mode: q.mode, until: "changed" }, "mini") : ""}</div></div>`;
+    }).join(""));
     const roomAsks = (r) => r.said ? 0 : (r.state.question ? 1 : 0) + r.state.suggestions.length + (r.state.offer || r.shape ? 1 : 0);
 
     // ===================================================================== A ROOM › NOW
@@ -541,7 +557,7 @@
       const id = V.room, [d, L] = await Promise.all([api("overview"), api(roomPath("lights"))]), r = d.rooms.find(x => x.room === id);
       if (!live()) return;
       V.inside = L.occupied; status(d);
-      if (!quiet || !$("now")) paint($("page"), `${d.ha_connected ? "" : OFFLINE}<div id="dry"></div><div id="now"></div><div id="asks" class="stack"></div><div id="fights"></div>
+      if (!quiet || !$("now")) paint($("page"), `${d.ha_connected ? "" : OFFLINE}<div id="dry"></div><div id="now"></div><div id="spots"></div><div id="asks" class="stack"></div><div id="fights"></div>
         ${card("What changed, and why", "Every change to this room's lights, whoever made it.", `<div id="log" class="sub">Loading…</div>`)}`);
       const me = { room: id }, q = r.said, s = r.state, a = s.active, now = roomNow(r, me);
       $("dry").hidden = !d.dry_run; paint($("dry"), dryNote(d.dry_run));
@@ -550,14 +566,15 @@
         ${(r.warnings || []).length ? `<div class="note warn">${r.warnings.map(w => `<p class="sub">${esc(w.replace(/\.+$/, ""))}.</p>`).join("")}</div>` : ""}
         ${d.ha_connected ? `${roomSwitch(r)}<div class="item wrap plain"><div><b>${now[0]}</b><small>${now[1]}</small></div><div class="acts">${now[2]}</div></div>` : ""}
         ${HOME.pick === id && !q ? `<div class="note"><b>Hold one until the room empties</b><div class="acts">${s.options.map(o => btn(esc(o.name), "hold", { ...me, ref: { id: o.id, key: o.key } }, a?.id && a.id === o.id ? "go" : "")).join("")}${btn("Just the curve", "hold", { ...me, ref: { id: "normal" } }, a?.id === "normal" ? "go" : "")}</div>${s.options.length ? "" : `<p class="sub">There are no states to choose from yet. They appear by themselves once the room has some history.</p>`}</div>` : ""}
-        ${d.ha_connected && q?.mode !== "alone" ? `<div>${allLights(L)}</div><div class="acts">${link("Each light", id, "lights", "mini")}</div>` : ""}`, roomChip(r, d)));
+        ${d.ha_connected && L.lights.some(x => !x.hands_off) ? `<div>${allLights(L)}</div><div class="acts">${link("Each light", id, "lights", "mini")}</div>` : ""}`, roomChip(r, d)));
+      $("spots").hidden = !(d.ha_connected && r.spots.length); paint($("spots"), $("spots").hidden ? "" : spotCard(r));
       paint($("asks"), q ? "" : homeAsks(r, s, me));
       homeLog(live, [r]);
       homeStrip(id, live, q?.mode === "alone");
     }
 
     // ===================================================================== A ROOM › LIGHTS
-    const canSet = (L) => L.ha_connected && !L.dry_run && L.said?.mode !== "alone";
+    const canSet = (L) => L.ha_connected && !L.dry_run;
     const isAt = (x) => (x.by === "you" && !V.dry ? x.wants : x.level ?? x.wants) ?? 0;  // a fade is still on its way: show where it's going
     function allLights(L) {
       const xs = L.lights.filter(x => !x.hands_off), mine = xs.some(x => x.by);
@@ -575,19 +592,20 @@
       const [L, m, st, g] = await Promise.all([api(roomPath("lights")), api("house/model"), api("house/structure"), api(roomPath("grid")).catch(() => null), entities()]);
       if (!live()) return;
       M = m; SETUP.struct = st; V.inside = L.occupied; status(L);
-      const raw = st.rooms[V.room], alone = L.said?.mode === "alone", bad = modelNote();
+      const raw = st.rooms[V.room], alone = L.said?.mode === "alone", bad = modelNote(), but = L.spots.filter(s => s.mode !== "alone").map(s => esc(nice(s.spot).toLowerCase()));
+      const leave = (what, except, d) => `<div class="note"><b>${what} is left alone</b><p class="sub">So its lights can't be set here either${except}.</p><div class="acts">${btn("Let Lantern run it", "say", { room: V.room, ...d, mode: "auto" }, "go")}</div></div>`;
       paint($("page"), `${L.ha_connected ? dryNote(L.dry_run) : OFFLINE}${bad}
-        ${alone ? `<div class="note"><b>Lantern leaves this room alone</b><p class="sub">So its lights can't be set here either.</p><div class="acts">${btn("Let Lantern run it", "say", { room: V.room, mode: "auto" }, "go")}</div></div>` : ""}
-        ${L.lights.length > 1 && !alone && L.ha_connected ? card("", "", allLights(L)) : ""}
+        ${alone ? leave("This room", but.length ? `, except ${but.join(" and ")}` : "", {}) : L.spots.filter(s => s.said?.mode === "alone").map(s => leave(esc(nice(s.spot)), "", { spot: s.spot })).join("")}
+        ${L.lights.filter(x => !x.hands_off).length > 1 && L.ha_connected ? card("", "", allLights(L)) : ""}
         <div class="two">${L.lights.map(x => lightCard(x, L)).join("")}</div>
         ${suLights(raw)}
         ${g ? card("What every light would do", "Right now, for how dark it could be and where someone could be.", fold("grid", "Show the table", lightGrid(g))) : ""}`);
     }
     function lightCard(x, L) {
-      const s = M.model?.rooms[V.room]?.lights[x.light], gone = x.level == null, off = !canSet(L) || !!x.hands_off || gone, v = isAt(x), d = { light: x.light };
+      const s = M.model?.rooms[V.room]?.lights[x.light], gone = x.level == null, off = !canSet(L) || !!x.hands_off || gone, v = isAt(x), d = { light: x.light }, word = x.trace.find(s => s.stage === "area")?.note;
       const tag = x.hands_off ? "Left alone" : !L.ha_connected ? "Not known" : gone ? "Not reporting" : x.by === "you" ? "Set by you" : x.by ? "Changed by hand" : "Automatic";
       const why = x.hands_off ? `${esc(nice(x.hands_off))}.` : !L.ha_connected ? `Not known until Home Assistant is back.${x.by === "you" && x.wants != null ? ` You set it to ${x.wants ? `${x.wants}%` : "off"}.` : ""}` : gone ? "Home Assistant can't reach it right now." : x.by === "you" ? `${nice(UNTIL(L.occupied))}.` : x.by ? (x.wants ? "It drifts back to automatic by itself." : "Until the room empties.")
-        : L.dry_run ? `Lantern would ${x.wants ? `set it to ${x.wants}%` : "have it off"}.` : L.occupied ? "It follows how dark it is." : "It's off while nobody's in.";
+        : L.dry_run ? `Lantern would ${x.wants ? `set it to ${x.wants}%` : "have it off"}.` : word ? `${esc(nice(word))}.` : L.occupied ? "It follows how dark it is." : "It's off while nobody's in.";
       const at = [x.zone && x.zone !== "room" ? nice(x.zone) : "", x.bulbs > 1 ? many(x.bulbs, "bulb") : "", x.missing && !gone ? `${x.missing} not reporting` : ""].filter(Boolean).join(" · ");
       const k = x.by === "you" && x.wants_kelvin ? x.wants_kelvin : x.kelvin ?? x.wants_kelvin;
       return card(esc(nice(x.light)), esc(at), `<div>${gone ? "" : x.dims ? range("Brightness", v, { min: 0, max: 100, fmt: "lit", on: "light", data: d, off })
@@ -619,7 +637,11 @@
       return out.join("");
     }
     const DRY = () => V.dry ? " Dry run is on, so the lights themselves don't change." : "";
-    DO.say = async (d) => { await api(`rooms/${d.room}/switch`, { mode: d.mode, until: d.until || null }); HOME.pick = null; say(({ auto: "Automatic again.", on: "On.", off: "Off.", alone: "Lantern leaves it alone from now on." })[d.mode] + (d.mode === "alone" ? "" : DRY())); await refresh(); };
+    DO.say = async (d) => {
+      await api(`rooms/${d.room}/switch`, { spot: d.spot || null, mode: d.mode, until: d.until || null });
+      const what = { auto: "automatic again.", on: "on.", off: "off.", alone: "left alone from now on." }[d.mode];
+      HOME.pick = null; say((d.spot ? `${nice(d.spot)}: ${what}` : nice(what)) + (d.mode === "alone" ? "" : DRY())); await refresh();
+    };
     DO.sayAll = async (d) => { const x = await api("house/switch", { mode: d.mode }); say((d.mode === "off" ? "All off." : "All automatic again.") + (x.left_alone.length ? ` ${x.left_alone.map(id => V.rooms.find(r => r.room === id)?.friendly_name || nice(id)).join(" and ")} ${x.left_alone.length > 1 ? "are" : "is"} left alone.` : "") + DRY()); await refresh(); };
     DO.pickState = (d) => { HOME.pick = HOME.pick === d.room ? null : d.room; return refresh(); };
     DO.hold = async (d) => { await api(`rooms/${d.room}/state/now`, d.ref ? JSON.parse(d.ref) : {}); HOME.pick = null; say(d.ref ? "Holding it until the room empties." : "Let go."); await refresh(); };
@@ -754,7 +776,7 @@
     }
     ON.tuIdle = async (v, d) => { await api(`house/rooms/${V.room}/zones/${d.zone}`, { idle_pct: v }, "PATCH"); say("Saved."); await refresh(); };
 
-    const STAGES = { presence: "Who's in", area: "The whole room", darkness: "How dark it is", curve: "The curve", light: "This light", intention: "The state", layers: "Extras", manual: "Changed by hand", clamp: "Limits", pins: "Fixed level", output: "Result" };
+    const STAGES = { presence: "Who's in", area: "Its switch", darkness: "How dark it is", curve: "The curve", light: "This light", intention: "The state", layers: "Extras", manual: "Changed by hand", clamp: "Limits", pins: "Fixed level", output: "Result" };
 
     // Hand-written rules, or settings that don't add up: say so wherever settings are shown
     function modelNote() {
@@ -876,7 +898,7 @@
 
     ON.suPatch = async (v, d) => { await house("", { [d.key]: d.key === "clear_delay_seconds" ? Math.round(v * 60) : v }, "PATCH"); if (d.key === "friendly_name") await go(); };
     DO.suZoneAdd = async () => { const name = slug(await ask("What do you call this part of the room?", { input: true, placeholder: "e.g. desk", ok: "Add" })); if (name) await house("/zones", { name }, "POST", "Added."); };
-    DO.suZoneDel = async (d) => { if (await ask(`Delete ${nice(d.zone)}?\n\nIts lights go back to the room in general.`, { ok: "Delete", bad: true })) await house(`/zones/${d.zone}`, null, "DELETE", "Deleted."); };
+    DO.suZoneDel = async (d) => { if (await ask(`Delete ${nice(d.zone)}?\n\nIts lights go back to the room in general. If it has a switch in Home Assistant, that goes too.`, { ok: "Delete", bad: true })) await house(`/zones/${d.zone}`, null, "DELETE", "Deleted."); };
     DO.suRemove = async (d) => { if (!await ask(`Remove ${d.name}?\n\nLantern lets go of its lights, exactly as they are. History and settings are kept, so adding it back later picks up where it left off.`, { ok: "Remove", bad: true })) return; await api(`house/rooms/${V.room}`, null, "DELETE"); ENT = null; await loadRooms(); say("Removed."); location.hash = at(null, "overview"); };
 
     // ===================================================================== A ROOM › SENSORS
@@ -899,7 +921,7 @@
         ${zones.map(([z, x]) => card(esc(nice(z)), `A spot in the room, with ${many((x.lights || []).length, "light")} of its own.`, `<div>${rows(x.presence || [], z)}</div><div class="acts">${addFrom("Add a sensor", free, "suSensorAdd", { where: z })}</div>
           <div>${choice("Its lights come on", x.mode || "join", [["join", "With the room"], ["own", "Only when someone's right there"]], { on: "suZoneMode", data: { zone: z } })}
           ${x.mode === "own" ? range("With someone elsewhere in the room", x.idle_pct ?? 0, { min: 0, max: 100, fmt: "lit", on: "tuIdle", data: { zone: z } }) : ""}</div>`, btn("Delete", "suZoneDel", { zone: z }, "bad mini"))).join("")}
-        ${card("Spots in the room", "A spot is a part of the room, such as the sofa or a desk. Give it its own sensor, and its lights can follow just that spot. Choose its lights on the Lights page.", `<div class="acts">${btn("Add a spot", "suZoneAdd")}</div>`)}
+        ${card("Spots in the room", "A spot is a part of the room, such as the sofa or a desk. Give it its own sensor, and its lights can follow just that spot. Choose its lights on the Lights page, and it gets its own switch on Now.", `<div class="acts">${btn("Add a spot", "suZoneAdd")}</div>`)}
         ${card("How bright it is", "One light sensor. Lantern works out the rest.", `<div>${choice("Light sensor", raw.lux_sensor, [["", "None: go by the sun"], ...pick(raw.lux_sensor, main)], { on: "suPatch", data: { key: "lux_sensor" } })}
           ${peaks.length || raw.lux_peak_sensor ? choice("Highest in 24 hours", raw.lux_peak_sensor, [["", "Worked out from the sensor above"], ...pick(raw.lux_peak_sensor, peaks)], { on: "suPatch", data: { key: "lux_peak_sensor" } }) : ""}</div>${suLight()}
           ${rm ? `<h3>How much light that gives</h3>${curvePlot({ dark: rm.dark_lux ?? c.dark_lux, bright: rm.bright_lux ?? c.bright_lux, low: Math.min(c.min_pct, topNow(rm, c)), top: topNow(rm, c), shape: c.shape, now: dark })}<div id="sHabit"></div>` : ""}`)}
@@ -993,13 +1015,16 @@
     async function pgRoom(live) {
       const [st, s] = await Promise.all([api("house/structure"), api(`datalab/${V.room}`)]);
       if (!live()) return;
-      const raw = st.rooms[V.room], ctl = st.controls?.[V.room], name = raw.friendly_name || V.room;
+      const raw = st.rooms[V.room], name = raw.friendly_name || V.room;
       paint($("page"), `${card("Name", "", field("Called", (id) => `<input id="${id}" maxlength="40" value="${esc(raw.friendly_name || "")}"${hook({ on: "suPatch", data: { key: "friendly_name" } })}>`))}
         ${roomHistory(s.coverage || {})}
-        ${card("Its switch in Home Assistant", ctl ? `Use <code>${esc(ctl)}</code> on your dashboards, in automations or by voice. It's the same switch as on Now: Automatic, On, Off or Leave alone.` : "Adds a dropdown to Home Assistant with the same choices as on Now: Automatic, On, Off or Leave alone. Then your dashboards, automations and voice can switch the whole room.", `<div class="acts">${ctl ? btn("Take it out", "suControl", { on: "" }, "bad") : btn("Add it", "suControl", { on: 1 })}</div>`)}
+        ${card("Switches in Home Assistant", "The same switch as on Now, as a dropdown for your dashboards, automations and voice: Automatic, On, Off or Leave alone.", `<div>${[["", "The whole room"], ...zonesOf(raw).filter(([, x]) => (x.lights || []).length).map(([z]) => [z, nice(z)])].map(([z, label]) => {
+          const e = st.controls?.[z ? `${V.room}/${z}` : V.room];
+          return `<div class="item"><div><b>${esc(label)}</b><small>${e ? `<code>${esc(e)}</code>` : "Not in Home Assistant"}</small></div>${e ? btn("Take it out", "suControl", { spot: z, on: "" }, "bad mini", `aria-label="Take out: ${esc(label)}"`) : btn("Add it", "suControl", { spot: z, on: 1 }, "mini", `aria-label="Add: ${esc(label)}"`)}</div>`;
+        }).join("")}</div>`)}
         ${card("Remove this room", "Lantern lets go of its lights, exactly as they are. Its history and settings are kept in case you add it back.", `<div class="acts">${btn(`Remove ${esc(name)}`, "suRemove", { name }, "bad")}</div>`)}`);
     }
-    DO.suControl = async (d) => { await api(`house/rooms/${V.room}/control`, { on: !!d.on }); say(d.on ? "Added to Home Assistant." : "Taken out."); await refresh(); };
+    DO.suControl = async (d) => { await api(`house/rooms/${V.room}/control`, { spot: d.spot || null, on: !!d.on }); say(d.on ? "Added to Home Assistant." : "Taken out."); await refresh(); };
     function roomHistory(c) {
       const gaps = Object.entries(c.missing_share || {}).filter(([k, v]) => v >= .2 && !(k === "lux_out" && v === 1)), NAMES = { lux_in: "light sensor", lux_out: "outdoor light", occupied: "presence", lights: "lights", media: "TV and music", sun_elev: "sun" };
       return card("History", c.slots ? `${many(Math.round(c.days), "day")}, from ${dateOf(c.first.slice(0, 10))} to ${dateOf(c.last.slice(0, 10))}.` : "Nothing yet. States, charts and everything learned are made from it.", `
@@ -1014,9 +1039,10 @@
       const [d, st] = await Promise.all([api("overview"), api("storage")]);
       if (!live()) return;
       status(d);
-      const alone = d.rooms.filter(r => r.said?.mode === "alone").map(r => r.friendly_name), runs = d.rooms.filter(r => r.said?.mode !== "alone").map(r => r.friendly_name), and = (l) => esc(l.join(", ").replace(/, ([^,]*)$/, " and $1"));
+      const but = (r) => r.spots.filter(s => s.mode !== "alone").map(s => nice(s.spot).toLowerCase()), alone = d.rooms.filter(r => r.said?.mode === "alone").map(r => r.friendly_name + (but(r).length ? ` (except ${but(r).join(" and ")})` : "")), runs = d.rooms.filter(r => r.said?.mode !== "alone").map(r => r.friendly_name), and = (l) => esc(l.join(", ").replace(/, ([^,]*)$/, " and $1"));
+      const only = d.rooms.filter(r => r.said?.mode === "alone").flatMap(r => r.spots.filter(s => s.mode !== "alone").map(s => `${nice(s.spot)} in ${r.friendly_name}`));
       const keepDays = (n) => n >= 700 ? `${Math.round(n / 365)} years` : `${n} days`;
-      paint($("page"), `${card(d.dry_run ? "Dry run is on" : "Lantern sets the lights", d.dry_run ? "Lantern works out what it would do and writes it down, but nothing reaches your lights." : `${runs.length ? `In ${and(runs)}.` : "In no room yet: they're all left alone."}${alone.length && runs.length ? ` ${and(alone)} ${alone.length > 1 ? "are" : "is"} left alone.` : ""}`,
+      paint($("page"), `${card(d.dry_run ? "Dry run is on" : "Lantern sets the lights", d.dry_run ? "Lantern works out what it would do and writes it down, but nothing reaches your lights." : `${runs.length ? `In ${and(runs)}.` : only.length ? `Only here: ${and(only)}. The rest is left alone.` : "In no room yet: they're all left alone."}${alone.length && runs.length ? ` ${and(alone)} ${alone.length > 1 ? "are" : "is"} left alone.` : ""}`,
           `<div class="acts">${d.dry_run ? btn("Let Lantern set the lights…", "dryOff", {}, "go") : btn("Go back to dry run", "dryOn") + btn("Change the rooms…", "dryOff")}</div>`)}
         ${card("What's kept", "", `<div class="facts"><div><b>${st.file_mb} MB</b><small>on disk</small></div><div><b>${keepDays(st.retention_days["slots (5-min grid)"])}</b><small>to learn from</small></div><div><b>${keepDays(st.retention_days.slot_archive)}</b><small>of five-minute detail</small></div><div><b>Always</b><small>hourly totals, and changes you make</small></div></div>`)}
         ${card("Your settings", "A copy of the light levels, for every room and every light. Keep it as a backup, or load it into another install.", `<div class="acts">${btn("Save a copy", "suExport")}${btn("Load a copy", "suPickFile")}<input type="file" id="suFile" accept="application/json" hidden data-on="suImport"></div>`)}`);

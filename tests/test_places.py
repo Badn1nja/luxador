@@ -245,21 +245,202 @@ def _until(home, ready):
         home.web.portal.call(home.rt.tick_once)
 
 
-def test_a_spot_can_overrule_its_area(home):
-    """Only areas can be switched so far. The engine already takes a spot's word over the area's."""
-    from lantern.places import Said
-    home.web.post("/api/house/rooms/studio/zones", json={"name": "desk", "presence": [DESK], "lights": ["lamp"]})
+# ---- spots: a part of a room with lights of its own
+
+def add_desk(home, **kw):
+    r = home.web.post("/api/house/rooms/studio/zones", json={"name": "desk", "presence": [DESK], "lights": ["lamp"]} | kw)
+    assert r.status_code == 200, r.text
+
+
+def spot(home, mode, until=None, name="desk", ok=200):
+    r = home.web.post("/api/rooms/studio/switch", json={"spot": name, "mode": mode, "until": until})
+    assert r.status_code == ok, r.text
+    home.heard()
+    return r.json().get("said") if ok == 200 else r.json()["detail"]
+
+
+def desk(home):
+    return next(s for s in home.web.get("/api/rooms/studio/lights").json()["spots"] if s["spot"] == "desk")
+
+
+@pytest.fixture
+def at_desk(home):
+    add_desk(home)
     sit_down(home)
-    switch(home, "off")
-    s = home.rt.places.said
-    s["studio/desk"] = Said(mode="on", until="empty", at=s["studio"].at, seen=True)
-    home.pass_time(steps=2)
-    assert home.lit()[LAMP] == 100 and not home.lit()[CEILING]
-    s["studio/desk"].mode = "alone"
-    n = len(home.asked(LAMP))
-    switch(home, "on")
-    assert home.lit()[CEILING] == 100 and len(home.asked(LAMP)) == n
+    assert all(home.lit().values())
+    return home
+
+
+def test_a_spot_goes_off_and_the_rest_stays_on(at_desk):
+    home = at_desk
+    n = len(home.asked())
+    assert spot(home, "off")["until"] == "empty"
+    assert [a["entity_id"] for a in home.asked()[n:]] == [LAMP]  # nothing else is told anything
+    home.pass_time(minutes=10, steps=4)
+    assert not home.lit()[LAMP] and home.lit()[CEILING]
+    assert (desk(home)["mode"], desk(home)["on_now"], desk(home)["total"]) == ("off", 0, 1)
     leave(home)
-    assert not s  # both were for this visit
+    sit_down(home)
+    assert home.lit()[LAMP] and desk(home)["said"] is None
+    log = [x["reason"] for x in home.web.get("/api/luxie/studio/logs").json()["causal_logs"] if x["role"] == "(spot)"]
+    assert log == ["Desk: automatic again, the room emptied", "Desk: switched off, until the room empties"]
 
 
+def test_a_spot_goes_on_by_itself(home):
+    add_desk(home, mode="own")
+    home.pass_time()
+    assert spot(home, "on")["until"] == "empty"
+    assert {e for e, v in home.lit().items() if v} == {LAMP}  # nobody in, and only this one
+    home.pass_time(hours=1, steps=7)
+    assert not any(home.lit().values()) and desk(home)["said"] is None
+
+
+def test_a_spot_can_be_the_exception(at_desk):
+    home = at_desk
+    switch(home, "off")
+    spot(home, "on")
+    assert home.lit()[LAMP] == 100 and not home.lit()[CEILING]
+    spot(home, "auto")  # follows its sensor, while the rest of the room is off
+    home.pass_time(steps=3)
+    assert home.lit()[LAMP] and not home.lit()[CEILING] and desk(home)["mode"] == "auto"
+    leave(home)
+    assert not home.rt.places.said  # both were for this visit
+
+
+def test_the_newest_word_counts(at_desk):
+    home = at_desk
+    spot(home, "on", "changed")
+    switch(home, "off")  # the whole room is the whole room
+    assert not any(home.lit().values()) and desk(home)["said"] is None and desk(home)["mode"] == "off"
+    spot(home, "on")
+    switch(home, "off", "changed")  # only about how long
+    assert home.lit()[LAMP] and not home.lit()[CEILING]
+    switch(home, "auto")
+    assert all(home.lit().values()) and not home.rt.places.said
+
+
+def test_a_spot_left_alone_stays_that_way(at_desk):
+    home = at_desk
+    spot(home, "alone")
+    n = len(home.asked(LAMP))
+    home.house.dim(LAMP, 45)
+    for mode in ("off", "on", "auto"):
+        switch(home, mode)
+    home.web.post("/api/house/switch", json={"mode": "off"})
+    leave(home)
+    sit_down(home)
+    assert len(home.asked(LAMP)) == n and home.lit()[LAMP] == 45 and home.lit()[CEILING]
+    row = next(x for x in home.web.get("/api/rooms/studio/lights").json()["lights"] if x["light"] == "lamp")
+    assert row["hands_off"] == "desk is left alone"
+    assert home.web.post("/api/rooms/studio/lights", json={"light": "lamp", "level": 10}).status_code == 400
+    home.web.post("/api/rooms/studio/lights", json={"level": 10})
+    assert home.lit()[LAMP] == 45 and home.lit()[CEILING] == 10
+
+
+def test_only_a_spot_in_a_room_that_is_left_alone(at_desk):
+    """The gentlest way to try Lantern: one desk."""
+    home = at_desk
+    switch(home, "alone")
+    spot(home, "auto")
+    n = len(home.asked())
+    leave(home)
+    assert not home.lit()[LAMP] and home.lit()[CEILING]
+    sit_down(home)
+    assert home.lit()[LAMP] and {a["entity_id"] for a in home.asked()[n:]} == {LAMP}
+    r = home.web.post("/api/house/switch", json={"mode": "off"}).json()
+    home.heard()
+    assert r == {"rooms": ["studio"], "left_alone": []} and not home.lit()[LAMP] and home.lit()[CEILING]
+    home.web.post("/api/house/switch", json={"mode": "auto"})
+    home.heard()
+    assert home.lit()[LAMP] and home.rt.places.mode("studio") == "alone"
+
+
+def test_a_lamp_changed_by_hand_wins_from_its_spot_too(at_desk):
+    home = at_desk
+    home.web.post("/api/rooms/studio/lights", json={"light": "ceiling", "level": 33})
+    spot(home, "off")
+    assert home.lit()[CEILING] == 33  # the desk has nothing to say about the ceiling
+    home.web.post("/api/rooms/studio/lights", json={"light": "lamp", "level": 20})
+    home.pass_time(steps=2)
+    assert home.lit()[LAMP] == 20
+    spot(home, "off")
+    assert not home.lit()[LAMP]
+
+
+def test_a_spot_needs_lights(home):
+    add_desk(home, lights=[])
+    assert "no lights" in spot(home, "off", ok=400)
+    assert "Unknown spot" in spot(home, "off", name="moon", ok=404)
+    assert home.web.get("/api/overview").json()["rooms"][0]["spots"] == []
+
+
+def test_a_spot_in_home_assistant(at_desk):
+    home, there = at_desk, CONTROL + "_desk"
+    for body in ({"on": True}, {"on": True, "spot": "desk"}):
+        r = home.web.post("/api/house/rooms/studio/control", json=body)
+    assert r.json()["controls"] == {"studio": CONTROL, "studio/desk": there}
+    home.pass_time(steps=2)
+    home.house.pick(there, "Off")
+    home.pass_time(steps=2)
+    assert not home.lit()[LAMP] and home.lit()[CEILING]
+    home.house.pick(CONTROL, "On")
+    home.pass_time(steps=2)
+    assert all(home.lit().values()) and home.house.states[there]["state"] == "On"  # it says what the desk does
+
+    home.house.pick(CONTROL, "Automatic")
+    home.pass_time(steps=2)
+    for first, then in (((there, "On"), (CONTROL, "Off")), ((CONTROL, "Off"), (there, "On"))):
+        for look_between in (False, True):  # a scene that sets both: the desk is the exception, whichever we hear first
+            home.house.pick(*first)
+            if look_between:
+                home.pass_time(seconds=0)
+            home.house.pick(*then)
+            home.pass_time(steps=2)
+            assert home.lit()[LAMP] and not home.lit()[CEILING], (first, look_between)
+            assert home.house.states[there]["state"] == "On" and home.house.states[CONTROL]["state"] == "Off"
+            home.house.pick(CONTROL, "Automatic")
+            home.pass_time(steps=2)
+            assert home.house.states[there]["state"] == "Automatic" and not home.rt.places.said
+    home.house.pick(there, "On")
+    home.pass_time(steps=2)
+    home.house.pick(CONTROL, "Off")  # one after the other: the newest word counts
+    home.pass_time(steps=2)
+    assert not any(home.lit().values())
+
+    assert home.web.delete("/api/house/rooms/studio/zones/desk").status_code == 200
+    assert set(home.rt.controls.made) == {"studio"} and "studio/desk" not in home.rt.places.said
+    assert there not in home.house.states
+
+
+def test_a_spot_taken_out_while_out_of_touch(at_desk):
+    home = at_desk
+    home.web.post("/api/house/rooms/studio/control", json={"on": True, "spot": "desk"})
+    home.house.hang_up(stay_away=True)
+    _until_away(home)
+    assert home.web.delete("/api/house/rooms/studio/zones/desk").status_code == 200
+    home.house.pick(CONTROL + "_desk", "Off")
+    home.house.away = False
+    _until(home, lambda: not home.rt.controls.made)
+    assert not home.house.helpers and all(home.lit().values())
+
+
+def _until_away(home):
+    until = time.monotonic() + 5
+    while home.rt.bridge.connected and time.monotonic() < until:
+        time.sleep(0.01)
+
+
+def test_a_room_taken_out_while_out_of_touch(start):  # noqa: F811
+    """Its dropdown is still there afterwards, and someone uses it before Lantern has cleaned up."""
+    home = start(FakeHouse(Clock(EVENING)), lights={"lamp": [LAMP]}, presence=[SOFA])
+    home.web.post("/api/house/rooms/studio/control", json={"on": True})
+    home.web.post("/api/house/rooms", json={"room": "hall", "friendly_name": "Hall", "lights": {"main": [SOCKET]}, "presence": [DESK]})
+    home.house.hang_up(stay_away=True)
+    _until_away(home)
+    assert home.web.delete("/api/house/rooms/studio").status_code == 200
+    home.house.pick(CONTROL, "On")
+    home.house.away = False
+    _until(home, lambda: not home.rt.controls.made)
+    home.house.set(DESK, "on")
+    home.pass_time(steps=2)
+    assert not home.house.helpers and home.rt.rooms.keys() == {"hall"} and home.lit()[SOCKET] == 100

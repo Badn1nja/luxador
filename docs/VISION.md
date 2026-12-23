@@ -97,7 +97,7 @@ Two levels: General or a room, then one thing about it.
 
 | A room | Holds |
 |---|---|
-| **Now** | Its switch, all its lights at once, its state, today so far and next, what Lantern would like to ask, what changed and why |
+| **Now** | Its switch and those of its spots, all its lights at once, its state, today so far and next, what Lantern would like to ask, what changed and why |
 | **Lights** | Each light: setting it, what it does by itself, why it's at its level. Which lights are in the room |
 | **Sensors** | Presence, spots, the light sensor with its own dark and bright points, TV and music, daylight and lamps |
 | **Day** | The shape of the day, and a typical day |
@@ -128,7 +128,8 @@ A state joins what used to be two things: patterns Lantern learned and intention
 ## Switching rooms (built, v0.30.0)
 
 What Magic Areas does with a light group, a presence hold and a "light control" switch per area is one switch here: automatic,
-on, off or leave alone (STANDARD §7). It's on Overview, on the room's Now page and, if you want, in Home Assistant. Next: the same for spots in a room.
+on, off or leave alone (STANDARD §7). It's on Overview, on the room's Now page and, if you want, in Home Assistant. Spots in a room have the same switch *(built, v0.32.0)*: a spot can be the exception to
+its room, and the newest word counts.
 
 ## Setting the lights (built, v0.31.0)
 

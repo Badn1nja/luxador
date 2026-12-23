@@ -1,14 +1,17 @@
 """Turning a place on or off.
 
-A place is an area now, and can be a spot inside one later. By itself it follows its sensors, until someone says otherwise:
+A place is an area, or a spot inside one. By itself it follows its sensors, until someone says otherwise:
 
     on      every light on, as bright as this time of day allows, whoever is or isn't seen there
     off     every light off, even with someone in
     alone   Lantern leaves the lights as they are, whatever happens
 
 What was said is kept under the place's name: "living_room", or "living_room/desk" for a spot in it. A light goes by the
-nearest place something was said about, its spot first and then its area. That's all a spot adds, so the engine is ready
-for it; only areas can be switched so far.
+nearest place something was said about: its spot first, then its area. The newest word still counts, so saying something
+about the area takes back what was said about its spots, except for spots that are to be left alone.
+
+A spot can also be told to follow its sensors while the rest of its area is switched. That's the only time "auto" is kept;
+it goes when the area's word does.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -29,6 +33,7 @@ Mode = Literal["auto", "on", "off", "alone"]
 Until = Literal["empty", "changed"]  # until the room empties, or until someone changes it
 ON_HOURS = 6      # "on, until the room empties" ends by itself if nobody is ever seen to leave
 LOOK_SECONDS = 60  # between looks for a control that seems to be gone
+AT_ONCE_SECONDS = 2  # controls that change this close together were set by one scene or automation, not one after the other
 
 
 class Said(BaseModel):
@@ -37,12 +42,21 @@ class Said(BaseModel):
     at: datetime
     seen: bool = False  # someone has been in since
 
-    def why(self) -> str:
+    def why(self, spot: str = "") -> str:
         """How it reads next to a light."""
         if self.mode == "alone":
-            return "this room is left alone"
-        return f"the whole room is switched {self.mode}, until " + (
-            "someone changes it" if self.until == "changed" else "it empties")
+            return f"{say_spot(spot) or 'this room'} is left alone"
+        return f"{say_spot(spot) or 'the whole room'} is switched {self.mode}, until " + (
+            "someone changes it" if self.until == "changed" else "the room empties" if spot else "it empties")
+
+
+def say_spot(spot: str) -> str:
+    return spot.replace("_", " ")
+
+
+def split(place: str) -> tuple[str, str]:
+    area, _, spot = place.partition("/")
+    return area, spot
 
 
 class Places:
@@ -55,53 +69,80 @@ class Places:
         self.store.save_model("_house", "said", json.dumps({k: v.model_dump(mode="json") for k, v in self.said.items()}))
 
     def mode(self, place: str) -> Mode:
-        return self.said[place].mode if place in self.said else "auto"
+        """What goes for this place: what was said about it, or else about its area."""
+        for k in (place, split(place)[0]):
+            if k in self.said:
+                return self.said[k].mode
+        return "auto"
+
+    def within(self, place: str) -> list[str]:
+        """What something was said about: this place, and the spots in it."""
+        return [k for k in self.said if k == place or k.startswith(place + "/")]
+
+    def switched(self, area: str) -> bool:
+        """Is there anything here to put back on automatic?"""
+        return any(k == area or self.said[k].mode != "alone" for k in self.within(area))
 
     def for_lights(self, area: str) -> dict[str, tuple[str, str]]:
         """What the engine needs: spot (or "" for the area itself) -> (mode, why)."""
-        return {k[len(area) + 1:]: (s.mode, s.why()) for k, s in self.said.items() if k == area or k.startswith(area + "/")}
+        return {(spot := split(k)[1]): (self.said[k].mode, self.said[k].why(spot)) for k in self.within(area)}
+
+    def only_longer(self, place: str, mode: Mode, until: Until | None) -> bool:
+        """"Keep it that way" changes how long, not what."""
+        return until == "changed" and place in self.said and self.said[place].mode == mode
 
     def say(self, place: str, mode: Mode, until: Until | None, occupied: bool, now: datetime | None = None) -> Said | None:
         """Without `until`: until the room empties. Off for a room that's empty already can only mean: until I say so."""
+        now, (area, spot) = now or datetime.now(timezone.utc), split(place)
+        if not spot and not self.only_longer(place, mode, until):
+            for k in self.within(area):
+                if k != area and self.said[k].mode != "alone":
+                    del self.said[k]
         if until is None:
             until = "changed" if mode == "off" and not occupied else "empty"
         if mode == "auto" or (mode == "off" and until == "empty" and not occupied):
             self.said.pop(place, None)
+            if spot and self.mode(area) != "auto":
+                self.said[place] = Said(mode="auto", until="changed", at=now, seen=occupied)
         else:
             was = self.said.get(place)
-            at = was.at if was and was.mode == mode else now or datetime.now(timezone.utc)
+            at = was.at if was and was.mode == mode else now
             self.said[place] = Said(mode=mode, until="changed" if mode == "alone" else until, at=at, seen=occupied)
         self._save()
         return self.said.get(place)
 
-    def step(self, area: str, occupied: bool, now: datetime | None = None) -> str | None:
-        """Let go of what was only for this visit. Returns why, if it did."""
-        now, ended = now or datetime.now(timezone.utc), None
-        for k, s in list(self.said.items()):
-            if s.until != "empty" or not (k == area or k.startswith(area + "/")):
+    def step(self, area: str, occupied: bool, now: datetime | None = None) -> list[tuple[str, str]]:
+        """Let go of what was only for this visit. Returns the spots ("" for the area itself) it let go of, and why."""
+        now, before, ended = now or datetime.now(timezone.utc), len(self.said), []
+        for k in self.within(area):
+            s, why = self.said[k], None
+            if s.until != "empty":
                 continue
-            if occupied and not s.seen:
+            if s.seen and not occupied:
+                why = "the room emptied"
+            elif s.mode == "on" and now - s.at > timedelta(hours=ON_HOURS):
+                why = f"it was on for {ON_HOURS} hours"
+            elif occupied and not s.seen:
                 s.seen = True
                 self._save()
-            elif s.seen and not occupied:
-                ended = "the room emptied"
-            elif s.mode == "on" and now - s.at > timedelta(hours=ON_HOURS):
-                ended = f"it was on for {ON_HOURS} hours"
-            else:
-                continue
-            if ended:
+            if why:
                 del self.said[k]
-                self._save()
+                ended.append((split(k)[1], why))
+        if area not in self.said:  # nothing left for a spot to be the exception to
+            for k in [k for k in self.within(area) if self.said[k].mode == "auto"]:
+                del self.said[k]
+        if len(self.said) != before:
+            self._save()
         return ended
 
-    def forget(self, area: str) -> None:
-        for k in [k for k in self.said if k == area or k.startswith(area + "/")]:
+    def forget(self, place: str) -> None:
+        for k in self.within(place):
             del self.said[k]
         self._save()
 
 
 class Controls:
-    """The same switch in Home Assistant, for areas that asked for one: a dropdown helper, so it works in dashboards,
+    """The same switch in Home Assistant, for areas and spots that asked for one: a dropdown helper, so it works in dashboards,
     automations and by voice. Whichever side changed since they last agreed wins."""
 
     NAMES: dict[Mode, str] = {"auto": "Automatic", "on": "On", "off": "Off", "alone": "Leave alone"}
@@ -111,6 +152,7 @@ class Controls:
         m = rt.echo.load_model("_house", "ha_controls")
         self.made: dict[str, dict[str, str]] = json.loads(m[1]) if m else {}  # place -> id, entity, agreed
         self._again: dict[str, float] = {}
+        self._hold: dict[str, datetime] = {}  # area -> don't set its spots' controls before then
         self._old_news: dict[str, str | None] = {}  # what it said before we set it, until we hear it say something else
 
     def _save(self) -> None:
@@ -126,32 +168,43 @@ class Controls:
                 return e["entity_id"]
         return f"input_select.{helper_id}"
 
-    async def add(self, area: str, name: str) -> None:
-        if area in self.made:
+    async def add(self, place: str, area_name: str) -> None:
+        if place in self.made:
             return
-        made = await self.rt.bridge.ws_command({"type": "input_select/create", "name": f"Lantern {name}",
+        made = await self.rt.bridge.ws_command({"type": "input_select/create", "name": f"Lantern {area_name} {say_spot(split(place)[1])}".strip(),
                                                 "icon": "mdi:lightbulb-auto", "options": list(self.NAMES.values())})
         entity = await self._entity(made["id"])
-        self.made[area] = {"id": made["id"], "entity": entity, "agreed": "auto"}
+        self.made[place] = {"id": made["id"], "entity": entity, "agreed": "auto"}
         self._save()
         try:  # put it in the area too, so Home Assistant shows it with the room's other things
             areas = await self.rt.bridge.ws_command({"type": "config/area_registry/list"}) or []
-            here = next((a["area_id"] for a in areas if name.casefold() == str(a.get("name", "")).casefold()), None)
+            here = next((a["area_id"] for a in areas if area_name.casefold() == str(a.get("name", "")).casefold()), None)
             if here:
                 await self.rt.bridge.ws_command({"type": "config/entity_registry/update", "entity_id": entity, "area_id": here})
         except Exception as exc:  # it works just as well without
             logger.info("Could not put %s in its area: %s", entity, exc)
 
-    async def remove(self, area: str) -> None:
-        c = self.made.get(area)
+    async def remove(self, place: str) -> None:
+        c = self.made.get(place)
         if c:
             await self.rt.bridge.ws_command({"type": "input_select/delete", "input_select_id": c["id"]})
-            del self.made[area]
+            self.made.pop(place, None)
             self._save()
 
+    async def remove_all(self, place: str) -> None:
+        """This place's, and those of the spots in it."""
+        for k in [k for k in self.made if k == place or k.startswith(place + "/")]:
+            await self.remove(k)
+
     async def step(self) -> None:
-        for area, c in list(self.made.items()):
+        now = datetime.now(timezone.utc)
+        for area, c in sorted(self.made.items()):  # an area before its spots: a scene may set the room and an exception to it
             wait = time.monotonic() < self._again.get(area, 0.0)  # only our own next try waits: never what someone picked
+            if not self.rt.has_place(area):
+                if not wait and self.rt.place_is_gone(area):  # taken out of Lantern while Home Assistant was away
+                    self._again[area] = time.monotonic() + LOOK_SECONDS
+                    self.rt._start(self.remove(area), f"control {area}")
+                continue
             st = self.rt.bridge.states.get(c["entity"]) or {}
             there = next((m for m, n in self.NAMES.items() if n == st.get("state")), None)
             if there is None:
@@ -165,15 +218,30 @@ class Controls:
             here, who = self.rt.places.mode(area), (st.get("context") or {}).get("user_id")
             if there != c["agreed"]:
                 if there != here and (who is None or who != self.rt.bridge.own_user_id):  # else it's our own word coming back
+                    for k in self._set_with(area, st):
+                        self.made[k]["agreed"] = ""  # the exception to what's said here: hear it again, after this
+                    self._hold[area] = now + timedelta(seconds=AT_ONCE_SECONDS)  # or it's still on its way to us
                     self.rt.say(area, there, by=f"ha_user:{who}" if who else "An automation in Home Assistant")
                 c["agreed"], here = there, self.rt.places.mode(area)
                 self._save()
-            if here != c["agreed"] and not wait:
+            if here != c["agreed"] and not wait and now >= self._hold.get(split(area)[0], now):
                 if await self.rt.bridge.call("input_select", "select_option", {"entity_id": c["entity"], "option": self.NAMES[here]}):
                     c["agreed"], self._old_news[area] = here, st.get("last_updated")
                     self._save()
                 else:
                     self._again[area] = time.monotonic() + ha_bridge.RETRY_SECONDS
+
+    def _set_with(self, area: str, st: dict[str, Any]) -> list[str]:
+        """The spots in this area whose controls someone changed at the same moment, whichever we heard about first."""
+        out = []
+        for k, c in self.made.items():
+            spot = self.rt.bridge.states.get(c["entity"]) or {}
+            if k.startswith(area + "/") and (spot.get("context") or {}).get("user_id") in (None, (st.get("context") or {}).get("user_id")):
+                with suppress(KeyError, TypeError, ValueError):
+                    apart = datetime.fromisoformat(st["last_changed"]) - datetime.fromisoformat(spot["last_changed"])
+                    if abs(apart.total_seconds()) <= AT_ONCE_SECONDS:
+                        out.append(k)
+        return out
 
     async def _look_for(self, area: str, c: dict[str, str]) -> None:
         """Renamed, removed, or Home Assistant is still starting?"""

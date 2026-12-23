@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.32.0
+
+**Spots have a switch of their own.** A spot is a part of a room, such as the sofa or a desk.
+
+- **Automatic, On, Off or Leave alone** for each spot with lights of its own, on the room's Now page. Overview shows it too
+  when a spot does something else than its room.
+- **A spot can be the exception:** everything off but the desk, or the desk on automatic while the rest of the room is off.
+- **The newest word counts:** switching the whole room switches its spots too, except spots you leave alone.
+- **In Home Assistant:** a spot can have its own dropdown, next to the room's. They're together on the room's Settings page.
+- "All off" also turns off a spot that Lantern runs in a room it otherwise leaves alone.
+- A light's card now says so when its room or spot is switched on or off.
+- Fixed: taking a room out of Lantern while Home Assistant was away could leave its dropdown behind, and using that
+  dropdown afterwards stopped Lantern from setting any light.
+
 ## 0.31.0
 
 **Every room has its own page, and you can set the lights yourself.**

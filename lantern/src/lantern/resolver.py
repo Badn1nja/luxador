@@ -299,7 +299,9 @@ def resolve_room(
         zname, zone = (house.owner(room_cfg.room, role) if standard else (None, None))
         ls = (room_model.lights.get(role) or LightSettings()) if standard else None
         pin = pins.get(role)
-        word, word_why = (said or {}).get(zname) or (said or {}).get("") or (None, "")  # the nearest place has the say
+        word, word_why = (said or {}).get(room_cfg.spot_of(role)) or (said or {}).get("") or (None, "")  # the nearest place has the say
+        if word == "auto":  # this spot follows its sensors, whatever was said about the rest of the room
+            word, word_why = None, ""
         if word == "alone" or (standard and (not ls.enabled or (pin and pin.get("mode") == "ignore"))):
             why = word_why if word == "alone" else "switched off for Lantern in its settings" if not ls.enabled else "left alone in this pattern"
             roles_out[role] = RoleEvaluation(

@@ -33,10 +33,20 @@ Every room has a switch, on **General › Overview** and on its own **Now** page
 does what you set. With more than one room, **All off** and **All automatic** do them all, except rooms you leave alone.
 
 **Trying Lantern on real lights?** When you turn dry run off, it asks which rooms to start with. Tick one; the others are
-set to *Leave alone*.
+set to *Leave alone*. Or start smaller: set a room to *Leave alone*, and one spot in it to *Automatic*.
+
+### Spots
+
+A spot is a part of a room, such as the sofa or a desk. Add one on the room's **Sensors** page and choose its lights on
+**Lights**. It then has the same four choices on the room's **Now** page.
+
+- A spot goes with its room until you switch the spot itself. So you can turn everything off but the desk, or have the desk
+  follow its sensor while the rest of the room is off.
+- Switching the whole room switches its spots too, except spots you leave alone.
+- "Until the room empties" means the whole room, also for a spot.
 
 **From Home Assistant:** *Add it* on the room's **Settings** page makes a dropdown such as `input_select.lantern_living_room` with the same
-four choices. In an automation, use the action *Select: Select option* on it.
+four choices. Each spot can have one too. In an automation, use the action *Select: Select option* on it.
 
 ## Setting a light
 

@@ -98,7 +98,7 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 3. **UI settings** (stored in Lantern's database)
 4. **Locks**: a locked setting can't be changed by 3, by a reset, or by any future auto-tuning, until unlocked.
 
-At run time, on top of the settings: the room's **switch** (§7), if it isn't on automatic, replaces everything up to changes by
+At run time, on top of the settings: the **switch** (§7) of the light's spot or room, if it isn't on automatic, replaces everything up to changes by
 hand. Otherwise the room's **state** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
 out), then **pins** from learned patterns (pinned / off / ignore for a light in a learned pattern; a moment unlike any pattern
 matches none), then **changes by hand**: set in Lantern, a level holds until the room empties; made elsewhere, it wears off over the
@@ -111,7 +111,7 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 | # | Stage | Does |
 |---|---|---|
 | 1 | `presence` | room occupied? zone occupied (for `own` zones)? → needed / idle / off |
-| 1b | `area` | only when the room is switched (§7): on = as if fully dark, for every light; off = 0; alone = nothing is sent. States, layers and pins are skipped |
+| 1b | `area` | only when the room or the light's spot is switched (§7): on = as if fully dark, for every light; off = 0; alone = nothing is sent. States, layers and pins are skipped |
 | 2 | `darkness` | `d` from ambient lux (or the sun), smoothed so a passing cloud doesn't flick lights |
 | 3 | `curve` | general curve with the room's shape of the day → base level; night cap, eased in and out |
 | 4 | `light` | the light's curve mode, × scale, + offset |
@@ -129,9 +129,9 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 * Out of touch with Home Assistant, Lantern does nothing at all: not knowing isn't the same as nobody in.
 * A bulb is only ever set once: a Home Assistant group that shares bulbs with another light is left alone.
 
-* Nobody present (after the clear delay) → the light is off, unless pinned, the room is switched on, or someone set the light
+* Nobody present (after the clear delay) → the light is off, unless pinned, the room or its spot is switched on, or someone set the light
   in Lantern since the room was last empty (at most 6 hours, if nobody's ever seen).
-* A light with `enabled: false`, or `ignore` pinned, or in a room that's left alone, is never sent a command.
+* A light with `enabled: false`, or `ignore` pinned, or in a room or spot that's left alone, is never sent a command.
 * Output never exceeds the light's `max_pct`, or the night cap during the night window (pins excepted).
 * Dry run sends nothing to Home Assistant, not even what a person sets in Lantern; the page says so and offers to turn it off.
 * Dry run is the app's `dry_run` option or the switch in Lantern, whichever changed last.
@@ -176,9 +176,10 @@ situation where that state was on during earlier days. Changes by Lantern, Adapt
 devices are never clues. The same change on 3 days that matches nothing is offered as a new state. Changes made
 *during* a state on 3 days are offered as its new `scale`, or as that light's new share if it has its own.
 
-## 7. Switching a room
+## 7. Switching a room or a spot
 
-(`places.py`; *area* in the code and API.) A place follows its sensors (`auto`) until someone says otherwise.
+(`places.py`; a room is an *area* in the code and API, a spot is a zone with lights.) A place follows its sensors (`auto`)
+until someone says otherwise.
 
 | Word | Every light in the place | Until, unless told otherwise |
 |---|---|---|
@@ -186,7 +187,10 @@ devices are never clues. The same change on 3 days that matches nothing is offer
 | `off` | 0 | `empty`; `changed` if nobody's in |
 | `alone` | never sent anything | `changed` |
 
-* `empty` = the first time someone has been in and the room is empty again. `changed` = until the next word.
+* **A light goes by the nearest word:** its spot's, then its room's. **The newest word counts:** a word about the room takes back
+  those about its spots, except `alone`. "Keep it that way" (the same word, `until: changed`) takes nothing back.
+* `auto` for a spot whose room is switched makes it the exception: it follows its sensors, until the room's word goes.
+* `empty` = the first time someone has been in and the room is empty again. For a spot it's the room that counts, too. `changed` = until the next word.
 * A new word replaces the old one and any changes by hand; later changes by hand apply on top of it. It takes effect at once,
   with a 2 s fade.
 * It's stored, so it survives a restart. Used while out of touch with Home Assistant, it happens once we're back.
@@ -194,14 +198,12 @@ devices are never clues. The same change on 3 days that matches nothing is offer
   in Lantern (`remote.py`) does count: that level is a person's choice.
 * `POST /api/rooms/<room>/lights {light?, level?, kelvin?}` sets one light, or all of them; without a level or warmth it goes
   back to automatic. `POST /api/house/dry_run {on, rooms?}`: `rooms` are the ones Lantern runs, the others are left alone.
-* `POST /api/rooms/<room>/switch {mode, until?}` · `POST /api/house/switch {mode: auto|off}`, which skips rooms that are left
+* `POST /api/rooms/<room>/switch {spot?, mode, until?}` · `POST /api/house/switch {mode: auto|off}`, which skips what's left
   alone and, for `off`, leaves empty rooms on automatic.
 
-**In Home Assistant** (`Controls`, opt-in per room): an `input_select` helper. Lantern keeps what both sides last agreed on;
-whichever side differs from that has changed, and wins. A renamed helper is found again by its id; a deleted one is let go.
-
-**Zones, later.** Words are kept by place, `room` or `room/zone`, and a light goes by the nearest one: its zone's, then its
-room's. The engine does this already (tested). What's missing is a way to say it: an endpoint, a switch, and a dropdown.
+**In Home Assistant** (`Controls`, opt-in per room and per spot): an `input_select` helper that shows what goes for that place.
+A room's and a spot's that change within 2 s of each other were set together, by a scene say: the spot is then the exception, whichever
+is heard first. Lantern keeps what both sides last agreed on; whichever side differs from that has changed, and wins. A renamed helper is found again by its id; a deleted one is let go.
 
 ## 8. Serviceability
 

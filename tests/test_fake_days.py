@@ -165,3 +165,94 @@ def switching(home, seed: int, hours: float) -> list[str]:
 def test_a_day_of_switching(start, seed):
     home = start(FakeHouse(Clock(datetime(2026, 11, 17, 8, 0, tzinfo=timezone.utc))))
     assert switching(home, seed, hours=12) == []
+
+
+def switching_spots(home, seed: int, hours: float) -> list[str]:
+    """The same, with a corner of the room that has a switch of its own. Kept next to a small model of what should happen."""
+    house, rnd, wrong = home.house, random.Random(seed), []
+    assert home.web.post("/api/house/rooms/studio/zones", json={"name": "corner", "lights": ["strip"]}).status_code == 200
+    for spot in (None, "corner"):
+        assert home.web.post("/api/house/rooms/studio/control", json={"on": True, "spot": spot}).status_code == 200
+    home.pass_time(steps=2)
+    names, dropdown = home.rt.controls.NAMES, {k: v["entity"] for k, v in home.rt.controls.made.items()}
+    room, corner = "studio", "studio/corner"
+    said: dict[str, dict] = {}  # what was said last about each: mode, until, seen
+    since = {room: 99, corner: 99}
+    here, empty_for, in_for, trouble = False, 60, 0, 0
+
+    def mode(place):
+        return (said.get(place) or said.get(room) or {"mode": "auto"})["mode"]
+
+    def told(place, new, until, occupied):
+        longer = until == "changed" and said.get(place, {}).get("mode") == new
+        was = {p: mode(p) for p in since}
+        if place == room and not longer and said.get(corner, {}).get("mode") != "alone":
+            said.pop(corner, None)
+        said.pop(place, None)
+        if new == "auto" or (new == "off" and until == "empty" and not occupied):
+            if place == corner and mode(room) != "auto":
+                said[corner] = {"mode": "auto", "until": "changed", "seen": occupied}
+        else:
+            said[place] = {"mode": new, "until": "changed" if new == "alone" else until, "seen": occupied, "for": 0}
+        for p in since:
+            if mode(p) != was[p] or p == place:
+                since[p] = 0
+
+    for _ in range(int(hours * 60 / STEP)):
+        if rnd.random() < 0.06:
+            here = not here
+            house.set(SOFA, "on" if here else "off")
+        if rnd.random() < 0.08:
+            place, occupied = rnd.choice([room, corner, corner]), here or empty_for < 4
+            if rnd.random() < 0.5:
+                new = rnd.choice([m for m in names if m != mode(place)])
+                house.pick(dropdown[place], names[new])
+                home.pass_time(seconds=0)
+                told(place, new, "changed" if new == "off" and not occupied else "empty", occupied)
+            else:
+                new, until = rnd.choice(list(names)), "changed" if rnd.random() < 0.3 else "empty"
+                home.web.post("/api/rooms/studio/switch", json={"spot": "corner" if place == corner else None, "mode": new, "until": until})
+                home.heard()
+                told(place, new, until, occupied)
+        if rnd.random() < 0.01:
+            house.refuse = 2
+        trouble = 6 if house.refuse else max(0, trouble - STEP)
+        if rnd.random() < 0.02:
+            house.hang_up()
+        n = {e: len(home.asked(e)) for e in BULBS}
+        home.pass_time(minutes=STEP)
+        in_for, empty_for = (in_for + STEP, 0) if here else (0, empty_for + STEP)
+        near = False  # six hours to the minute is too close to call
+        for p, w in list(said.items()):
+            since[p] += STEP
+            w["seen"], w["for"] = w["seen"] or here, w.get("for", 0) + STEP
+            near = near or (w["mode"] == "on" and 354 < w["for"] < 366)
+            if w["until"] == "empty" and ((w["seen"] and empty_for >= 4) or (w["mode"] == "on" and w["for"] > 364)):
+                del said[p]
+                since[p] = 0
+        if room not in said and said.get(corner, {}).get("mode") == "auto":
+            del said[corner]
+        for p in since:
+            since[p] += 0 if p in said else STEP
+        if trouble or 0 < empty_for < 10 or in_for == STEP or near:
+            continue
+        lit = home.lit()
+        for p, bulbs in ((room, [e for e in BULBS if e != STRIP]), (corner, [STRIP])):
+            if min(since.values()) < 6:
+                continue
+            m = mode(p)
+            want = {"on": True, "off": False, "auto": here}.get(m)
+            what = f"{house.clock.utc():%H:%M} {p} {m} for {since[p]} min, here={here}, said={said}"
+            if want is not None and any(bool(lit[e]) != want for e in bulbs):
+                wrong.append(f"{what}: {lit}")
+            if want is None and any(len(home.asked(e)) != n[e] for e in bulbs):
+                wrong.append(f"{what}: it was to be left alone")
+            if house.states[dropdown[p]]["state"] != names[m]:
+                wrong.append(f"{what}: its dropdown says {house.states[dropdown[p]]['state']}")
+    return wrong
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_day_of_switching_spots(start, seed):
+    home = start(FakeHouse(Clock(datetime(2026, 11, 17, 8, 0, tzinfo=timezone.utc))))
+    assert switching_spots(home, seed, hours=12) == []
