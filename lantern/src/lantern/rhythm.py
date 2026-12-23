@@ -15,6 +15,8 @@ from collections import Counter, defaultdict
 from statistics import median
 from typing import Any
 
+from .kept import Kept
+
 MIN_DAYS = 3          # separate days before an hour counts
 MIN_HOURS = 3         # hours known before there's a shape at all
 DARK_SUN = 0.0        # sun below the horizon: whatever the sensor says, the lamps are doing the work
@@ -89,24 +91,22 @@ class Shape:
     """The day's shape for the pages: what was learned, what's in use, and whether to offer it. `rt` = engine runtime."""
 
     def __init__(self, rt: Any) -> None:
-        self.rt, self._cache = rt, {}
+        self.rt, self._kept = rt, Kept(rt.datalab.redoing.__contains__)
 
-    def learned(self, room: str) -> dict[str, Any]:
+    def learned(self, room: str, fresh: bool = False) -> dict[str, Any]:
         rt = self.rt
         house = rt.house_model()
         lights = house.rooms[room].lights if house and room in house.rooms else {}
         dims = [r for r in rt.rooms[room].bulbs if r not in lights or lights[r].curve not in ("fixed", "switch")]
-        has_al = any(e.startswith("switch.adaptive_lighting") for e in rt.bridge.states)
-        key = (rt.echo.slots_stamp(room), dims, has_al)
-        hit = self._cache.get(room)
-        if hit and hit[0] == key:
-            return hit[1]
-        from .datalab import sleep_wake_times
+        has_al = any(e.startswith("switch.adaptive_lighting") for e in list(rt.bridge.states))
 
-        slots = rt.echo.load_slots(room)
-        out = {**learn_day(slots, dims, has_al), "night": learn_night(sleep_wake_times(slots)), "usual": usual_day(slots, dims)}
-        self._cache[room] = (key, out)
-        return out
+        def work_out() -> dict[str, Any]:
+            from .datalab import sleep_wake_times
+
+            slots = rt.echo.load_slots(room)
+            return {**learn_day(slots, dims, has_al), "night": learn_night(sleep_wake_times(slots)), "usual": usual_day(slots, dims)}
+
+        return self._kept.get(room, rt.echo.slots_stamp(room), (dims, has_al), work_out, fresh)
 
     def patch(self, room: str) -> dict[str, Any]:
         """House-model settings for the learned shape. A light you already gave its own scale keeps it."""

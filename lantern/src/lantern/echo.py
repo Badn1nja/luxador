@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,14 +19,23 @@ def _utc_iso(dt: datetime | None = None) -> str:
 
 
 class EchoStore:
-    """Echo: Lantern's memory. Everything the house did, in SQLite (history, the 5-minute grid, logs, links)."""
+    """Echo: Lantern's memory. Everything the house did, in SQLite (history, the 5-minute grid, logs, links).
+
+    Shared by the engine and the thread that works the history out, one method at a time (see the end of this file).
+    Long ones only hold `lock` while they touch the file, not while they read or write JSON.
+    """
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+        # Settings and models as last written. The engine reads dozens of them every few seconds, and each trip to the
+        # file could otherwise wait behind the hourly job.
+        self._models: dict[tuple[str, str], tuple[str, str] | None] = {}
+        self._structures: dict[str, dict[str, str]] = {}
 
     def close(self) -> None:
         self._conn.close()
@@ -451,16 +462,22 @@ class EchoStore:
         return [dict(r) for r in self._conn.execute(q, statistic_ids).fetchall()]
 
     def replace_slots(self, room: str, slots: list[dict[str, Any]]) -> None:
-        self._conn.execute("DELETE FROM slots WHERE room = ?", (room,))
-        self._conn.executemany(
-            "INSERT INTO slots (room, slot, data_json, intent, intent_source) VALUES (?, ?, ?, ?, ?)",
-            [(room, s["slot"], json.dumps({k: v for k, v in s.items() if not k.startswith("_")}),
-              s.get("intent"), s.get("intent_source")) for s in slots],
-        )
-        self._conn.commit()
+        """The room's grid becomes exactly these. Only what differs is written: most of it is the same every hour."""
+        new = {s["slot"]: (json.dumps({k: v for k, v in s.items() if not k.startswith("_")}),
+                           s.get("intent"), s.get("intent_source")) for s in slots}
+        with self.lock:
+            rows = self._conn.execute("SELECT slot, data_json, intent, intent_source FROM slots WHERE room = ?", (room,)).fetchall()
+        old = {r[0]: tuple(r)[1:] for r in rows}
+        gone = [(room, k) for k in old if k not in new]
+        changed = [(room, k, *v) for k, v in new.items() if old.get(k) != v]
+        with self.lock, self._conn:  # all of it or none of it
+            self._conn.executemany("DELETE FROM slots WHERE room = ? AND slot = ?", gone)
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO slots (room, slot, data_json, intent, intent_source) VALUES (?, ?, ?, ?, ?)", changed)
 
     def load_slots(self, room: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute("SELECT data_json FROM slots WHERE room = ? ORDER BY slot", (room,)).fetchall()
+        with self.lock:
+            rows = self._conn.execute("SELECT data_json FROM slots WHERE room = ? ORDER BY slot", (room,)).fetchall()
         return [json.loads(r[0]) for r in rows]
 
     def slots_stamp(self, room: str) -> tuple[int, str]:
@@ -477,8 +494,9 @@ class EchoStore:
 
     def load_slots_between(self, room: str, start: str, end: str) -> list[dict[str, Any]]:
         """Five-minute slots in [start, end), local time: from the archive and the detail window alike."""
-        rows = {r[0]: r[1] for table in ("slot_archive", "slots") for r in self._conn.execute(
-            f"SELECT slot, data_json FROM {table} WHERE room = ? AND slot >= ? AND slot < ?", (room, start, end))}
+        with self.lock:
+            rows = {r[0]: r[1] for table in ("slot_archive", "slots") for r in self._conn.execute(
+                f"SELECT slot, data_json FROM {table} WHERE room = ? AND slot >= ? AND slot < ?", (room, start, end))}
         return [json.loads(rows[k]) for k in sorted(rows)]
 
     def put_structure(self, kind: str, key: str, data: Any) -> None:
@@ -488,14 +506,20 @@ class EchoStore:
             (kind, key, json.dumps(data), _utc_iso()),
         )
         self._conn.commit()
+        self._structures.pop(kind, None)
 
     def get_structure(self, kind: str) -> dict[str, Any]:
-        return {r[0]: json.loads(r[1]) for r in self._conn.execute(
-            "SELECT key, data_json FROM structure WHERE kind = ? ORDER BY key", (kind,)).fetchall()}
+        rows = self._structures.get(kind)
+        if rows is None:
+            with self.lock:
+                rows = self._structures[kind] = {r[0]: r[1] for r in self._conn.execute(
+                    "SELECT key, data_json FROM structure WHERE kind = ? ORDER BY key", (kind,)).fetchall()}
+        return {k: json.loads(v) for k, v in rows.items()}
 
     def delete_structure(self, kind: str, key: str) -> None:
         self._conn.execute("DELETE FROM structure WHERE kind = ? AND key = ?", (kind, key))
         self._conn.commit()
+        self._structures.pop(kind, None)
 
     def save_model(self, room: str, kind: str, data_json: str) -> None:
         self._conn.execute(
@@ -504,11 +528,17 @@ class EchoStore:
             (room, kind, _utc_iso(), data_json),
         )
         self._conn.commit()
+        self._models.pop((room, kind), None)
 
     def load_model(self, room: str, kind: str) -> tuple[str, str] | None:
-        r = self._conn.execute("SELECT built_at, data_json FROM model_cache WHERE room = ? AND kind = ?",
-                               (room, kind)).fetchone()
-        return (r[0], r[1]) if r else None
+        try:
+            return self._models[room, kind]
+        except KeyError:
+            with self.lock:
+                r = self._conn.execute("SELECT built_at, data_json FROM model_cache WHERE room = ? AND kind = ?",
+                                       (room, kind)).fetchone()
+                out = self._models[room, kind] = (r[0], r[1]) if r else None
+            return out
 
     def signal_health(self, room: str, hours: float = 24.0) -> dict[str, dict[str, Any]]:
         """Flag signals that would poison learning: flapping, or unavailable much of the time."""
@@ -567,8 +597,13 @@ class EchoStore:
         return deleted
 
     def vacuum(self) -> None:
-        """Give freed pages back to the disk (SQLite files don't shrink on DELETE alone)."""
+        """Give freed pages back to the disk (SQLite files don't shrink on DELETE alone). Everything waits meanwhile."""
         self._conn.execute("VACUUM")
+
+    def worth_vacuum(self) -> bool:
+        """Freed pages are used again anyway, so rewriting the file only pays when a good part of it is empty."""
+        pages, free, size = (self._conn.execute(f"PRAGMA {p}").fetchone()[0] for p in ("page_count", "freelist_count", "page_size"))
+        return free > 0.25 * pages and free * size > 10e6
 
     def storage_report(self) -> dict[str, Any]:
         tables = [r[0] for r in self._conn.execute(
@@ -618,3 +653,17 @@ class EchoStore:
     def load_seasonal(self, room: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self._conn.execute(
             "SELECT * FROM seasonal WHERE room = ? ORDER BY week, daytype, hour", (room,)).fetchall()]
+
+
+def _one_at_a_time(fn: Any) -> Any:
+    @functools.wraps(fn)
+    def run(self: EchoStore, *a: Any, **k: Any) -> Any:
+        with self.lock:
+            return fn(self, *a, **k)
+    return run
+
+
+_OWN_LOCK = ("replace_slots", "load_slots", "load_slots_between", "load_model", "get_structure")
+for _name, _fn in list(vars(EchoStore).items()):
+    if callable(_fn) and not _name.startswith("_") and _name not in _OWN_LOCK:
+        setattr(EchoStore, _name, _one_at_a_time(_fn))

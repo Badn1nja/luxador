@@ -21,6 +21,7 @@ from datetime import datetime
 from statistics import median
 from typing import Any, Callable
 
+from .kept import Kept
 from .states import _d2, _hour_ranges, describe, keys_match
 
 MIN_DAYS = 3            # separate days before a pattern counts
@@ -261,7 +262,7 @@ class Found:
     """`rt` is the engine runtime. Worked out again only when the history, the curve or your answers change."""
 
     def __init__(self, rt: Any) -> None:
-        self.rt, self._cache = rt, {}
+        self.rt, self._kept = rt, Kept(rt.datalab.redoing.__contains__)
 
     def _hidden(self, room: str) -> list[list[list[float]]]:
         return self.rt.datalab._get(room, "found_dismissed")
@@ -270,19 +271,21 @@ class Found:
         rest = [k for k in self._hidden(room) if not keys_match(k, state["keys"])]
         self.rt.datalab._put(room, "found_dismissed", rest + ([state["keys"]] if on else []))
 
-    def room(self, room: str) -> dict[str, Any]:
+    def room(self, room: str, fresh: bool = False) -> dict[str, Any]:
         """Everything about a room's states. The hidden ones are there too, marked."""
-        from .charts import Charts
-
         rt = self.rt
         hidden = [(f"-{n}", k) for n, k in enumerate(self._hidden(room))]
         settled = [(i.id, i.patterns[room]) for i in rt.intentions.all() if i.patterns.get(room)] + hidden
-        has_al = any(e.startswith("switch.adaptive_lighting") for e in rt.bridge.states)
+        has_al = any(e.startswith("switch.adaptive_lighting") for e in list(rt.bridge.states))
         model = rt.echo.load_model(room, "states")
-        key = (rt.echo.slots_stamp(room), model and model[0], settled, has_al, rt.house_overrides(), list(rt.rooms[room].bulbs))
-        hit = self._cache.get(room)
-        if hit and hit[0] == key:
-            return hit[1]
+        return self._kept.get(room, (rt.echo.slots_stamp(room), model and model[0]),
+                              (settled, has_al, rt.house_overrides(), list(rt.rooms[room].bulbs)),
+                              lambda: self._work_out(room, model, settled, has_al), fresh)
+
+    def _work_out(self, room: str, model: Any, settled: list, has_al: bool) -> dict[str, Any]:
+        from .charts import Charts
+
+        rt = self.rt
         house = rt.house_model()
         rm = house.rooms.get(room) if house else None
         out: dict[str, Any] = {"states": [], "other": [], "days": 0}
@@ -293,13 +296,15 @@ class Found:
             for s in out["states"]:
                 s["hidden"] = str(s["id"] or "").startswith("-")
                 s["id"] = None if s["hidden"] else s["id"]
-        self._cache[room] = (key, out)
         return out
 
     def all(self, room: str) -> list[dict[str, Any]]:
         return [s for s in self.room(room)["states"] if not s["hidden"]]
 
     def now(self, room: str) -> dict[str, Any] | None:
-        """The state the room looks to be in at this moment, or None if it's unlike all of them."""
-        live = self.rt.live_state(room)
-        return pick(self.all(room), *live["keys"]) if live and live.get("keys") else None
+        """The state the room looks to be in at this moment, or None if it's unlike all of them. The engine asks this
+        every few seconds, so it goes by what is already known."""
+        live, known = self.rt.live_state(room), self._kept.last(room)
+        if not live or not live.get("keys") or not known:
+            return None
+        return pick([s for s in known["states"] if not s["hidden"]], *live["keys"])

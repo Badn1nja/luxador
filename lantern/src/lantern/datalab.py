@@ -5,8 +5,11 @@ See docs/phase1-data.md for the design. Everything here is read-only with respec
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import math
+import threading
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -523,6 +526,15 @@ def seasonal_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- orchestration
 
+def _in_one_go(fn: Callable) -> Callable:
+    """Reads the patterns, changes them and writes them back: the hourly job mustn't write its own in between."""
+    @functools.wraps(fn)
+    def run(self: "DataLab", *a: Any, **k: Any) -> Any:
+        with self.store.lock:
+            return fn(self, *a, **k)
+    return run
+
+
 class DataLab:
     """Runs the Phase 1 pipeline for every room: import -> 5-minute grid -> labels -> discovered states."""
 
@@ -537,6 +549,10 @@ class DataLab:
         self._last_capture: dict[str, tuple[float, float | None]] = {}
         self._last_light: dict[str, tuple[str, str]] = {}
         self.on_rebuilt: Callable[[str], None] = lambda room: None
+        self.look_again: Callable[[str], None] = lambda room: None  # the slow part of what follows; runs in the thread
+        self.redoing: set[str] = set()  # rooms whose history is being worked out right now
+        self._turn = asyncio.Lock()
+        self._one = threading.Lock()
 
     # ---- config
     def tz(self) -> tzinfo:
@@ -583,7 +599,7 @@ class DataLab:
             end = datetime.now(timezone.utc)
             ents = sorted(self.tracked())
             raw = await self.bridge.fetch_history(ents, end - timedelta(days=days), end)
-            n_hist = self.store.store_history(normalize_history(raw))
+            n_hist = await asyncio.to_thread(self._take_in, raw)
             lux_ids = sorted({e for r in self.rooms for e in (self.entities(r).lux_in, self.entities(r).lux_out) if e})
             n_stats, stats_error = 0, None
             try:
@@ -591,13 +607,18 @@ class DataLab:
                 n_stats = self.store.store_statistics(normalize_statistics(stats))
             except Exception as exc:  # stats are a bonus; history alone is enough to continue
                 stats_error = str(exc)
-            rebuilt = {r: self.rebuild(r) for r in self.rooms}
+            rebuilt = {r: await self.redo(r) for r in list(self.rooms)}
             self.status = {"state": "done", "history_rows_added": n_hist, "statistics_rows": n_stats,
                            "statistics_error": stats_error, "rooms": rebuilt,
                            "finished": datetime.now().isoformat(timespec="seconds")}
         except Exception as exc:
             self.status = {"state": "error", "error": str(exc)}
         return self.status
+
+    def _take_in(self, raw: list[dict[str, Any]]) -> int:
+        """In small helpings, so the engine gets its turn at the database."""
+        rows = normalize_history(raw)
+        return sum(self.store.store_history(rows[i:i + 2000]) for i in range(0, len(rows), 2000))
 
     # ---- grid + model
     def location(self) -> tuple[float, float] | None:
@@ -634,13 +655,52 @@ class DataLab:
             self.store.save_model(room, "seasonal_meta", json.dumps({"folded_until": cutoff_slot}))
         return len(old)
 
+    async def redo(self, room: str) -> dict[str, Any]:
+        """`rebuild`, without holding anything up. It takes seconds on a small box and the engine shares this loop, so
+        the slow parts run in a thread. Only the last step, which touches your saved states, runs here."""
+        async with self._turn:
+            self.redoing.add(room)
+            try:
+                cov = await asyncio.to_thread(self._rebuild, room)
+                if room in self.rooms:
+                    await asyncio.to_thread(self.look_again, room)
+            finally:
+                self.redoing.discard(room)
+            if room in self.rooms:
+                self.on_rebuilt(room)
+            return cov
+
     def rebuild(self, room: str) -> dict[str, Any]:
+        """The grid, the patterns and the hourly sums, from the raw history."""
+        cov = self._rebuild(room)
+        self.on_rebuilt(room)
+        return cov
+
+    def _asked(self, room: str) -> tuple:
+        """What you've said about this room that goes into it."""
+        return self.entities(room), self.state_names(room), self._get(room, "state_merges"), self._get(room, "state_links")
+
+    def _rebuild(self, room: str) -> dict[str, Any]:
+        with self._one:
+            for last in (False, False, True):
+                if room not in self.rooms:
+                    break
+                asked = self._asked(room)
+                cov, model = self._work_out(room, *asked)
+                if model is None:
+                    return cov
+                with self.store.lock:
+                    if last or room not in self.rooms or asked == self._asked(room):
+                        self.store.save_model(room, "states", json.dumps(model))
+                        return cov  # else you changed something meanwhile: take that into account
+        return {"slots": 0}
+
+    def _work_out(self, room: str, ents: RoomEntities, names: list, merges: list, links: list) -> tuple[dict[str, Any], dict | None]:
         from .charts import hourly_rows
 
-        ents = self.entities(room)
         span = self.store.history_span()
         if not span["first"]:
-            return {"slots": 0}
+            return {"slots": 0}, None
         end = self.now()
         window_start = end - timedelta(days=self.detail_days())
         start = max(parse_ts(span["first"]), window_start)
@@ -650,15 +710,12 @@ class DataLab:
         label_slots(slots)
         add_since_active(slots)
         state_model = discover_states(slots, int(self.settings.get("max_states", 28) or 28),
-                                      named=self.state_names(room), merges=self._get(room, "state_merges"),
-                                      links=self._get(room, "state_links"))
+                                      named=names, merges=merges, links=links)
         self.store.replace_slots(room, slots)
         self.store.merge_hourly(room, hourly_rows(slots))
-        self.store.save_model(room, "states", json.dumps(state_model))
         cov = coverage(slots)
         cov["states"] = state_model.get("k", 0)
-        self.on_rebuilt(room)
-        return cov
+        return cov, state_model
 
     def states(self, room: str) -> dict[str, Any]:
         m = self.store.load_model(room, "states")
@@ -680,6 +737,7 @@ class DataLab:
             raise KeyError(state_id)
         return st
 
+    @_in_one_go
     def name_state(self, room: str, state_id: int, name: str | None) -> dict[str, Any]:
         """Names stick to a state's member centres, so they survive rebuilds that renumber states."""
         from .states import keys_match, _entry_keys
@@ -719,6 +777,7 @@ class DataLab:
         self.rebuild(room)
         return self.states(room)
 
+    @_in_one_go
     def link_state(self, room: str, state_id: int, role: str, mode: str,
                    brightness: float | None = None, kelvin: int | None = None,
                    locked: bool | None = None) -> dict[str, Any]:

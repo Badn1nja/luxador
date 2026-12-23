@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.1
+
+- **Fixed:** once an hour Lantern stood still while it worked your history out again, for 15 seconds or more on a small
+  box, and lost its connection to Home Assistant. That work now happens beside the engine, so lights and pages carry on.
+- Importing history and opening a chart no longer hold up the lights either.
+- The hourly work is lighter, and only writes what changed, which is kinder to an SD card.
+
 ## 0.20.0
 
 - **One design, five pages:** Home, Charts, States, Tune and Setup. "More" is gone: what was useful in it now sits on the

@@ -39,6 +39,7 @@ from .seasonal import LIMITS as SEASONAL_LIMITS
 from .seasonal import SeasonalConfig, SeasonalModel, clean_overrides
 from .datalab import series as d_series
 from .ha_bridge import HABridge
+from .kept import Kept
 from .house import area_entities, classify, house_overview, lux_summary
 from .charts import Charts, parse_day
 from .echo import EchoStore
@@ -157,7 +158,6 @@ class EngineRuntime:
         self.overlay_weights_at: dict[str, datetime] = {}
         self.presence = PresenceTracker(settle_seconds=self.settings["presence_settle_seconds"])
         self.presence_snap: dict[str, PresenceSnapshot] = {}
-        self.last_rollup: datetime | None = None
         self.bridge = HABridge(
             ha_url=self.settings["ha_url"],
             ha_token=self.settings["ha_token"],
@@ -168,13 +168,12 @@ class EngineRuntime:
         self.datalab = DataLab(self.echo, self.rooms, self.settings, self.bridge)
         self.last_active_at: dict[str, datetime] = {}
         self._live_state_cache: dict[str, dict[str, Any] | None] = {}
-        self.last_datalab_rebuild: datetime | None = None
         self.darkness_ema: dict[str, tuple[float, datetime]] = {}
         self.found = Found(self)  # states seen in the history
         self.states = RoomStates(self)
         self.shape = Shape(self)
-        self.datalab.on_rebuilt = self.states.refresh
-        self.light_learned: dict[str, tuple[Any, dict[str, Any]]] = {}  # room -> (history stamp, what Readings learned)
+        self.light_learned = Kept(self.datalab.redoing.__contains__)  # what Readings learned
+        self.datalab.look_again, self.datalab.on_rebuilt = self._look_again, self.states.refresh
         self.on_dates: dict[tuple[str, str], str] = {}
         self.last_vacuum: datetime | None = None
         # Not connected to Home Assistant: inputs are "nothing known" (empty room, no lux), never made-up numbers.
@@ -606,6 +605,31 @@ class EngineRuntime:
         )
         return {"before": from_bri, "after": to_bri}
 
+    def _look_again(self, room: str) -> None:
+        """A room's history was redone: work out everything that comes from it, before anyone needs it."""
+        self.found.room(room, fresh=True)
+        self.shape.learned(room, fresh=True)
+        Readings(self, room).learned(fresh=True)
+
+    def _tidy(self) -> bool:
+        """Drop what's past its time. Returns whether there's any history to work with."""
+        self.echo.apply_retention({"ha_history": self.settings["detail_days"], "slot_archive": self.settings["history_days"]})
+        now = datetime.now(self.datalab.tz()).replace(tzinfo=None)
+        if 3 <= now.hour < 5 and (self.last_vacuum is None or now - self.last_vacuum >= timedelta(days=7)) and self.echo.worth_vacuum():
+            self.last_vacuum = now  # nothing else can use the database meanwhile, so only at night
+            self.echo.vacuum()
+        return bool(self.echo.history_span()["rows"])
+
+    async def look_back(self) -> None:
+        """The hourly job: tidy up, then work every room's history out again."""
+        if not await asyncio.to_thread(self._tidy):
+            return
+        for room in list(self.rooms):
+            try:
+                await self.datalab.redo(room)
+            except Exception as exc:  # one room's trouble is not the others'
+                logger.exception("Could not work out the history of %s: %s", room, exc)
+
     async def tick_once(self) -> None:
         now = datetime.now()
         for rname in list(self.rooms):
@@ -658,23 +682,20 @@ async def _background_loop() -> None:
     while True:
         try:
             await runtime.tick_once()
-            now = datetime.now()
-            if runtime.last_rollup is None or (now - runtime.last_rollup).total_seconds() >= 3600:
-                runtime.last_rollup = now
-                runtime.echo.apply_retention({"ha_history": runtime.settings["detail_days"],
-                                              "slot_archive": runtime.settings["history_days"]})
-                if runtime.last_vacuum is None or (now - runtime.last_vacuum).total_seconds() >= 7 * 86400:
-                    runtime.last_vacuum = now
-                    runtime.echo.vacuum()
-            # Phase 1 grid + intent model: refresh hourly from whatever history we hold
-            if runtime.last_datalab_rebuild is None or (now - runtime.last_datalab_rebuild).total_seconds() >= 3600:
-                runtime.last_datalab_rebuild = now
-                if runtime.echo.history_span()["rows"]:
-                    for rname in runtime.rooms:
-                        runtime.datalab.rebuild(rname)
         except Exception as exc:
             logger.exception("Engine tick error: %s", exc)
         await asyncio.sleep(runtime.settings["tick_seconds"])
+
+
+async def _hourly_loop() -> None:
+    """Beside the engine, never in front of it: it takes a while, and lights have to react meanwhile."""
+    assert runtime is not None
+    while True:
+        try:
+            await runtime.look_back()
+        except Exception as exc:
+            logger.exception("Hourly job error: %s", exc)
+        await asyncio.sleep(3600)
 
 
 @asynccontextmanager
@@ -683,11 +704,13 @@ async def lifespan(_app: FastAPI):
     runtime = EngineRuntime()
     ws_task = asyncio.create_task(runtime.bridge.run_ws_loop())
     tick_task = asyncio.create_task(_background_loop())
+    hourly_task = asyncio.create_task(_hourly_loop())
     try:
         yield
     finally:
         ws_task.cancel()
         tick_task.cancel()
+        hourly_task.cancel()
         runtime.echo.close()
 
 
@@ -725,10 +748,6 @@ class HouseImportRequest(BaseModel):
     locks: list[str] = []
 
 
-class MergeRequest(BaseModel):
-    ids: list[int]
-
-
 class LinkRequest(BaseModel):
     role: str
     mode: str
@@ -744,7 +763,7 @@ async def index() -> str:
 
 
 @app.get("/api/overview")
-async def get_overview() -> dict[str, Any]:
+def get_overview() -> dict[str, Any]:
     assert runtime is not None
     now = datetime.now()
     room_cards = []
@@ -862,11 +881,11 @@ async def room_state_forget(room_name: str, iid: str) -> dict[str, Any]:
         raise HTTPException(404, f"Unknown state: {iid}")
     for room in runtime.rooms:
         runtime.step_intention(room)
-    return runtime.states.page(room_name)
+    return await asyncio.to_thread(room_states, room_name)
 
 
 @app.get("/api/rooms/{room_name}/states")
-async def room_states(room_name: str) -> dict[str, Any]:
+def room_states(room_name: str) -> dict[str, Any]:
     """The room's states, worked out from its history, with anything you've said about them."""
     _room_or_404(room_name)
     return {**runtime.states.page(room_name), "weekdays": WEEKDAYS}
@@ -876,14 +895,14 @@ async def room_states(room_name: str) -> dict[str, Any]:
 async def room_state_edit(room_name: str, body: StateEdit) -> dict[str, Any]:
     _room_or_404(room_name)
     _states(runtime.states.edit, room_name, body)
-    return await room_states(room_name)
+    return await asyncio.to_thread(room_states, room_name)
 
 
 @app.post("/api/rooms/{room_name}/states/remember")
 async def room_state_remember(room_name: str, body: RememberBody) -> dict[str, Any]:
     _room_or_404(room_name)
     _states(runtime.states.remember, room_name, body.name)
-    return await room_states(room_name)
+    return await asyncio.to_thread(room_states, room_name)
 
 
 def _states(fn, *args) -> None:
@@ -898,7 +917,7 @@ def _states(fn, *args) -> None:
 
 
 @app.get("/api/rooms/{room_name}/state/now")
-async def room_state_now(room_name: str) -> dict[str, Any]:
+def room_state_now(room_name: str) -> dict[str, Any]:
     """What this room is doing and why, what it looks like, and what Lantern would like to know."""
     _room_or_404(room_name)
     return runtime.states.now(room_name)
@@ -909,7 +928,7 @@ async def room_state_choose(room_name: str, ref: StateRef) -> dict[str, Any]:
     """Hold a state until the room empties. "normal" = just the curve; nothing = let go."""
     _room_or_404(room_name)
     _states(runtime.states.choose, room_name, ref)
-    return runtime.states.now(room_name)
+    return await asyncio.to_thread(room_state_now, room_name)
 
 
 @app.post("/api/rooms/{room_name}/guess")
@@ -957,7 +976,7 @@ async def get_presence(room_name: str) -> dict[str, Any]:
 
 
 @app.get("/api/rooms/{room_name}/readings")
-async def get_readings(room_name: str) -> dict[str, Any]:
+def get_readings(room_name: str) -> dict[str, Any]:
     """Everything Lantern reads for this room, cleaned up, in one place: light, people, TV and sun."""
     _room_or_404(room_name)
     return Readings(runtime, room_name).everything()
@@ -970,7 +989,7 @@ async def get_contested(room_name: str, hours: float = 24.0) -> dict[str, Any]:
 
 
 @app.get("/api/datalab/{room_name}")
-async def datalab_summary(room_name: str) -> dict[str, Any]:
+def datalab_summary(room_name: str) -> dict[str, Any]:
     """Phase 1 · Data: coverage, light traceback, lux profile, sleep/wake times, learned patterns."""
     assert runtime is not None
     if room_name not in runtime.rooms:
@@ -983,7 +1002,7 @@ async def datalab_summary(room_name: str) -> dict[str, Any]:
 
 
 @app.get("/api/datalab/{room_name}/series")
-async def datalab_series(room_name: str, range: str = "today", end: str | None = None) -> dict[str, Any]:
+def datalab_series(room_name: str, range: str = "today", end: str | None = None) -> dict[str, Any]:
     """Time series for the dashboard: today (5-min), week (15-min) or month (hourly)."""
     assert runtime is not None
     if room_name not in runtime.rooms:
@@ -1012,7 +1031,7 @@ async def datalab_name_state(room_name: str, state_id: int, req: StateNameReques
 
 
 @app.get("/api/house/year")
-async def datalab_year(year: int | None = None) -> dict[str, Any]:
+def datalab_year(year: int | None = None) -> dict[str, Any]:
     """The yearly model: sun for every hour of the year here, and the seasonal compensation it implies."""
     assert runtime is not None
     model = runtime.seasonal_model()
@@ -1044,28 +1063,10 @@ async def switchboard_states(room_name: str) -> dict[str, Any]:
 
 
 @app.get("/api/luxie/{room_name}/states/{state_id}")
-async def switchboard_state(room_name: str, state_id: int) -> dict[str, Any]:
+def switchboard_state(room_name: str, state_id: int) -> dict[str, Any]:
     _room_or_404(room_name)
     try:
         return runtime.datalab.state_dataset(room_name, state_id)
-    except KeyError:
-        raise HTTPException(404, f"Unknown state {state_id}")
-
-
-@app.post("/api/luxie/{room_name}/states/merge")
-async def switchboard_merge(room_name: str, req: MergeRequest) -> dict[str, Any]:
-    _room_or_404(room_name)
-    try:
-        return runtime.datalab.merge_states(room_name, req.ids)
-    except (KeyError, ValueError) as exc:
-        raise HTTPException(400, str(exc))
-
-
-@app.post("/api/luxie/{room_name}/states/{state_id}/unmerge")
-async def switchboard_unmerge(room_name: str, state_id: int) -> dict[str, Any]:
-    _room_or_404(room_name)
-    try:
-        return runtime.datalab.unmerge_state(room_name, state_id)
     except KeyError:
         raise HTTPException(404, f"Unknown state {state_id}")
 
@@ -1150,14 +1151,14 @@ async def house_model_import(req: HouseImportRequest) -> dict[str, Any]:
 
 
 @app.get("/api/house/curve/suggest/{room_name}")
-async def curve_suggest(room_name: str) -> dict[str, Any]:
+def curve_suggest(room_name: str) -> dict[str, Any]:
     """Darkness thresholds learned from when you actually switched lights on."""
     _room_or_404(room_name)
     return suggest_thresholds(runtime.echo.load_slots(room_name))
 
 
 @app.get("/api/flint/{room_name}/lux")
-async def flint_lux(room_name: str) -> dict[str, Any]:
+def flint_lux(room_name: str) -> dict[str, Any]:
     """Flint's lux model for a room: sensor health, what each lamp adds, daylight vs sun, and what's applied."""
     _room_or_404(room_name)
     from .lux import learn
@@ -1204,7 +1205,7 @@ async def flint_lux_apply(room_name: str) -> dict[str, Any]:
 
 
 @app.get("/api/rooms/{room_name}/grid")
-async def room_grid(room_name: str) -> dict[str, Any]:
+def room_grid(room_name: str) -> dict[str, Any]:
     """Preview: what every light does for each darkness level x presence situation, right now."""
     _room_or_404(room_name)
     house = runtime.house_model()
@@ -1232,7 +1233,7 @@ async def room_grid(room_name: str) -> dict[str, Any]:
 
 
 @app.get("/api/rooms/{room_name}/day")
-async def room_day(room_name: str) -> dict[str, Any]:
+def room_day(room_name: str) -> dict[str, Any]:
     """A day at a glance, and its shape: the sun, the room's light, what your lights usually do, and what Lantern would
     do with someone in (the engine itself, on a day with no light reading). Plus what was learned about both."""
     _room_or_404(room_name)
@@ -1280,8 +1281,9 @@ async def room_day_set(room_name: str, body: DayBody) -> dict[str, Any]:
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         await house_model_patch(HousePatchRequest(patch={"rooms": {room_name: patch}}))
+        await asyncio.to_thread(runtime.found.room, room_name)
         runtime.states.refresh(room_name)  # shares of normal move when normal does
-    return await room_day(room_name)
+    return await asyncio.to_thread(room_day, room_name)
 
 
 def _charts(room_name: str, light: str | None) -> Charts:
@@ -1292,7 +1294,7 @@ def _charts(room_name: str, light: str | None) -> Charts:
 
 
 @app.get("/api/rooms/{room_name}/charts/days")
-async def charts_days(room_name: str, end: str | None = None, days: int = 1, light: str | None = None) -> dict[str, Any]:
+def charts_days(room_name: str, end: str | None = None, days: int = 1, light: str | None = None) -> dict[str, Any]:
     """Planned and actual light, day by day, up to and including `end` (default today)."""
     c = _charts(room_name, light)
     if days not in (1, 7):
@@ -1306,7 +1308,7 @@ async def charts_days(room_name: str, end: str | None = None, days: int = 1, lig
 
 
 @app.get("/api/rooms/{room_name}/charts/year")
-async def charts_year(room_name: str, year: int | None = None, light: str | None = None) -> dict[str, Any]:
+def charts_year(room_name: str, year: int | None = None, light: str | None = None) -> dict[str, Any]:
     """A year by week and hour, planned and actual, and hours of use per month against the year before."""
     c = _charts(room_name, light)
     if year is not None and not 1971 <= year <= 2100:
@@ -1352,13 +1354,13 @@ async def seasonal_tune(req: SeasonalTuneRequest) -> dict[str, Any]:
             raise HTTPException(400, str(exc))
     runtime.echo.save_model("_house", "seasonal_overrides", json.dumps(merged))
     runtime.echo.save_model("_house", "seasonal_locks", json.dumps(sorted(locks)))
-    out = await datalab_year()
+    out = await asyncio.to_thread(datalab_year)
     out["locks"] = sorted(locks)
     return out
 
 
 @app.get("/api/datalab/{room_name}/together")
-async def datalab_together(room_name: str) -> dict[str, Any]:
+def datalab_together(room_name: str) -> dict[str, Any]:
     """What goes together: per signal, what's usually true with it, its usual times, and how likely it is now."""
     _room_or_404(room_name)
     from .together import analyse
@@ -1384,7 +1386,7 @@ async def datalab_rebuild(room_name: str) -> dict[str, Any]:
     assert runtime is not None
     if room_name not in runtime.rooms:
         raise HTTPException(404, f"Unknown room: {room_name}")
-    return runtime.datalab.rebuild(room_name)
+    return await runtime.datalab.redo(room_name)
 
 
 

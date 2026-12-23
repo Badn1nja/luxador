@@ -140,22 +140,20 @@ class Readings:
         return {"high": high, "low": min(vals) if vals else None, "hours": round(hours, 1),
                 "high_from": "your sensor" if own is not None else "history"}
 
-    def _learned(self) -> dict[str, Any]:
+    def learned(self, fresh: bool = False) -> dict[str, Any]:
         """From the 5-minute history: how daylight follows the sun here, and the brightest daylight seen lately.
         Refitted only when the history changes."""
-        key = self.rt.echo.slots_stamp(self.room)
-        hit = self.rt.light_learned.get(self.room)
-        if hit and hit[0] == (key, self.cfg.lux_sensor):
-            return hit[1]
+        return self.rt.light_learned.get(self.room, self.rt.echo.slots_stamp(self.room),
+                                         (self.cfg.lux_sensor, list(self.cfg.bulbs)), self._fit, fresh)
+
+    def _fit(self) -> dict[str, Any]:
         slots = self.rt.echo.load_slots(self.room)
         fit = learn(slots, list(self.cfg.bulbs))["daylight"] if slots else {}
         # Lamps off and the sun up, so it really is daylight
         day = [s for s in slots[-SEEN_DAYS * 288:] if s.get("lux_in") is not None and (s.get("sun_elev") or 0) >= DAY_SUN
                and not s.get("light_max")]
-        out = {"model": {"A": fit["A"], "B": fit["B"]} if fit.get("ok") else None,
-               "brightest": max((s["lux_in"] for s in day), default=None), "days": len({s["slot"][:10] for s in day})}
-        self.rt.light_learned[self.room] = ((key, self.cfg.lux_sensor), out)
-        return out
+        return {"model": {"A": fit["A"], "B": fit["B"]} if fit.get("ok") else None,
+                "brightest": max((s["lux_in"] for s in day), default=None), "days": len({s["slot"][:10] for s in day})}
 
     def light(self) -> dict[str, Any]:
         inp = self.rt.current_inputs(self.room)
@@ -171,7 +169,7 @@ class Readings:
         if not self.cfg.lux_sensor:
             return out
         out["last_day"] = self._last_day(out["lux"])
-        learned = self._learned()
+        learned = self.learned()
         out["seen"] = {"brightest": learned["brightest"], "days": learned["days"]}
         out["suggest"] = suggest_points(learned["brightest"], learned["days"], curve)
         model = rm.daylight.model_dump() if rm.daylight else learned["model"]

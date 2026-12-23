@@ -224,7 +224,7 @@ class HABridge:
                         msg = json.loads(await ws.recv())
                         if msg.get("id") == 1 and msg.get("type") == "result":
                             self.own_user_id = (msg.get("result") or {}).get("id")
-                            logger.info("Flint acts as HA user %s", self.own_user_id)
+                            logger.info("Lantern acts as Home Assistant user %s", self.own_user_id)
                         elif msg.get("type") == "event":
                             self._handle_state_event(msg.get("event", {}).get("data", {}))
             except Exception as exc:

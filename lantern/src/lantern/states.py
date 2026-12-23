@@ -67,21 +67,23 @@ def vectorize(key: tuple) -> list[float]:
 
 
 def _d2(a: list[float], b: list[float]) -> float:
-    return sum((x - y) ** 2 for x, y in zip(a, b))
+    return math.dist(a, b) ** 2
 
 
 def kmeans(points: list[list[float]], weights: list[float], k: int, seed: int = 7, iters: int = 60):
     rnd = random.Random(seed)
     # k-means++ (weighted) initialisation
     cents = [points[rnd.choices(range(len(points)), weights=weights)[0]][:]]
+    near = [_d2(p, cents[0]) for p in points]  # to the closest centre so far
     while len(cents) < k:
-        d = [w * min(_d2(p, c) for c in cents) for p, w in zip(points, weights)]
+        d = [w * n for n, w in zip(near, weights)]
         if sum(d) <= 0:
             break
         cents.append(points[rnd.choices(range(len(points)), weights=d)[0]][:])
+        near = [min(n, _d2(p, cents[-1])) for n, p in zip(near, points)]
     assign = [0] * len(points)
     for _ in range(iters):
-        new = [min(range(len(cents)), key=lambda c: _d2(p, cents[c])) for p in points]
+        new = [(far := [math.dist(p, c) for c in cents]).index(min(far)) for p in points]
         moved = new != assign
         assign = new
         dims = len(points[0])
@@ -205,13 +207,14 @@ def discover_states(slots: list[dict[str, Any]], max_states: int = 28,
     if len(usable) < 288:  # less than a day of data: nothing worth discovering yet
         return {"states": [], "k": 0, "reason": "need at least a day of history"}
     zones = sorted({z for s in usable for z in (s.get("zones") or [])})
-    keys = Counter(context_key(s, zones) for s in usable)
+    context = [context_key(s, zones) for s in usable]
+    keys = Counter(context)
     uniq = list(keys)
     pts = [vectorize(k) for k in uniq]
     w = [float(keys[k]) for k in uniq]
     total = sum(w)
     min_w = max(12.0, 0.01 * total)
-    dist = [[math.sqrt(_d2(a, b)) for b in pts] for a in pts]
+    dist = [[math.dist(a, b) for b in pts] for a in pts]
 
     best_score, candidates = -1.0, []
     upper = min(max_states, max(2, len(uniq) - 1))
@@ -260,8 +263,8 @@ def discover_states(slots: list[dict[str, Any]], max_states: int = 28,
     members: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for s in slots:
         s["state"] = None
-    for s in usable:
-        sid = key_state[context_key(s, zones)]
+    for s, key in zip(usable, context):
+        sid = key_state[key]
         s["state"] = sid
         members[sid].append(s)
 
@@ -302,7 +305,7 @@ def discover_states(slots: list[dict[str, Any]], max_states: int = 28,
             "merged_from": len(keys),
             "links": state_links,
             # How far its own members sit from the centre: anything well beyond that is not this pattern
-            "reach": round(max(math.sqrt(_d2(vectorize(context_key(s, zones)), cent)) for s in mem), 4),
+            "reach": round(max(math.dist(p, cent) for p, a in zip(pts, assign) if a == old), 4),
         })
     return {"k": k, "silhouette": round(score, 3), "zones": zones, "states": states,
             "tried": [{"k": c[0], "silhouette": round(c[1], 3)} for c in candidates]}

@@ -167,6 +167,9 @@ devices are never clues. The same change on 3 days that matches nothing is offer
 
 ## 7. Serviceability
 
+**The lights never wait for the past.** Working the history out (hourly, or after an import) runs in its own thread. Until it's
+done, the engine and the pages use what was known before.
+
 * The whole house model is **versioned** (`version: 1`) and validated as one piece; every error is reported
   at once, with its path (e.g. `rooms.lounge.lights.overhead.offset_pct: must be between -50 and 50`).
 * **Export / import** the whole model as one JSON file (backup, move to a new install, diff a change).
