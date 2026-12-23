@@ -2,7 +2,7 @@
 
 A light goes to exactly the level and warmth you give it, day or night, someone in or not, and stays there until the room
 empties (or for six hours, if nobody was ever seen). It's a person's choice, so the history learns from it like any other.
-Changes made in Home Assistant or at a switch are different: those wear off (elastic.py), since nobody told Lantern.
+Changes made in Home Assistant or at a switch are kept in the same place, for as long as the room is set to (main.by_hand).
 """
 
 from __future__ import annotations
@@ -30,20 +30,23 @@ class Remote:
     def save(self) -> None:
         """Survives a restart. Called at every look, since a room can let go of these in several ways."""
         now = {room: kept for room, ps in self.rt.punches.items() if (
-            kept := {k: p.model_dump(mode="json") for k, p in ps.items() if p.actor == "you"})}
+            kept := {k: p.model_dump(mode="json", exclude_defaults=True) for k, p in ps.items()})}
         if now != self._kept:
             self._kept = now
             self.rt.echo.save_model("_house", "set_by_you", json.dumps(now))
 
     def step(self, room: str, occupied: bool, now: datetime) -> None:
-        """What someone set, or switched off, was for this visit."""
+        """What someone set, or switched on or off, was for this visit. Something switched on from elsewhere in a room where
+        nobody has been seen stays on, as it would without Lantern: maybe nothing in there can see them."""
         mine = self.rt.punches.get(room, {})
         for light, p in list(mine.items()):
-            if occupied:
+            if p.until and now >= p.until:
+                del mine[light]
+            elif occupied:
                 p.seen = True
             elif self.rt.word(room, light) == "on":
                 continue
-            elif p.off or (p.level is not None and (p.seen or now - p.pushed_at > timedelta(hours=ON_HOURS))):
+            elif p.off or ((p.held or p.coloured) and (p.seen or (p.actor == "you" and now - p.pushed_at > timedelta(hours=ON_HOURS)))):
                 del mine[light]
         self.save()
 
@@ -59,16 +62,22 @@ class Remote:
             if level is None and kelvin is None:
                 if mine.pop(light, None):
                     rt.echo.log_causal_event(room, light, max(seen), max(seen), "you", "Automatic again")
+            elif level is None:  # only the colour: Lantern keeps minding the brightness
+                keep = was.model_copy() if was else PunchState(role=light, pushed_at=now)
+                mine[light] = keep.model_copy(update={"kelvin": kelvin, "rgb": None, "actor": "you", "pushed_at": now, "seen": occupied, "until": None})
+                rt.echo.log_causal_event(room, light, max(seen), max(seen), "you", f"Its colour was set to {kelvin}K in Lantern")
             else:
-                to = round(level) if level is not None else round(was.level) if was and was.level else roles[light]["brightness_pct"] or max(seen)
-                mine[light] = PunchState(role=light, delta_pct=0.0, pushed_at=now, actor="you", off=to <= 0, seen=occupied,
-                                         level=to if to > 0 else None, kelvin=kelvin or (was.kelvin if was else None))
+                to = round(level)
+                mine[light] = PunchState(role=light, pushed_at=now, actor="you", off=to <= 0, seen=occupied,
+                                         level=to if to > 0 else None, kelvin=kelvin or (was.kelvin if was else None),
+                                         rgb=was.rgb if was and not kelvin else None)
                 rt.echo.log_causal_event(room, light, max(seen), to, "you", "set in Lantern" + (", until the room empties" if occupied else ""))
                 rt.last_applied_bri[(room, light)] = to  # said once here, not again as Lantern's doing
-                if rt.live and not rt.bridge.dry_run and level is not None:
+                if rt.live and not rt.bridge.dry_run:
                     for e, before in zip(ents, seen):
                         if before != to:
                             rt._record_correction(room, light, e, "user", "you", before, to)
+            rt.settled.pop((room, light), None)
             rt.bridge.forget(ents)
         rt.ask_now(room)
         self.save()
@@ -86,13 +95,18 @@ class Remote:
                       for a in attrs if "color_temp" in (a.get("supported_color_modes") or [])]
             shown = [k for a in attrs if (k := a.get("color_temp_kelvin"))]
             by_you = bool(p and p.actor == "you")
+            shows = r["on"] and r["own_level"] and there  # its brightness is up to them
             out.append({
                 "light": light, "zone": r["zone"], "bulbs": len(ents), "missing": len(ents) - len(there) if rt.live else 0,
                 "level": max((_extract_bri_pct(s) for s in there), default=None),
                 "kelvin": max(shown, default=None),
-                "wants": None if r["hands_off"] else r["brightness_pct"], "wants_kelvin": r["color"]["kelvin"] if r["color"]["mode"] == "kelvin" else None,
+                "wants": None if r["hands_off"] else max(_extract_bri_pct(s) for s in there) or 100 if shows else r["brightness_pct"], "wants_kelvin": r["color"]["kelvin"] if r["color"]["mode"] == "kelvin" else None,
                 "hands_off": r["breakdown"]["rule_matched"] if r["hands_off"] else None,
-                "by": "you" if by_you else "someone" if p and (p.off or r["breakdown"]["active_punch_pct"]) else None,
+                "by": "you" if by_you else "someone" if p and (p.held or p.coloured or r["breakdown"]["active_punch_pct"]) else None,
+                "held": [w for w, on in (("off", p.off), ("on", p.on), ("level", p.level is not None), ("colour", p.coloured),
+                                         ("fades", bool(p.delta_pct))) if on] if p else [],
+                "until": p.until.strftime("%H:%M") if p and p.until else None,
+                "gone": rt.live and all(rt.bridge.states.get(e, {"gone": True}).get("gone") for e in ents),
                 "dims": not modes or modes != {"onoff"},
                 "warmth": [max(a for a, _ in ranges), min(b for _, b in ranges)] if ranges else None,
                 "trace": r["breakdown"]["trace"],

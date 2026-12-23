@@ -209,3 +209,19 @@ class SeasonalModel:
         return {"located": True, "year": year, "days": rows, "hourly_elev": t["hourly_elev"], "ref_day": t["ref_day"],
                 "min_day_hours": t["min_day_hours"], "max_day_hours": t["max_day_hours"],
                 "config": {k: v for k, v in self.cfg.__dict__.items() if k != "extra"}}
+
+
+@lru_cache(maxsize=32)
+def _sun_day(lat: float, lon: float, day: date, tz_name: str) -> tuple[datetime | None, datetime | None, float]:
+    from .datalab import get_tz
+
+    return _crossings(lat, lon, day, get_tz(tz_name))
+
+
+def sun_share(lat: float, lon: float, when: datetime, tz_name: str) -> float:
+    """0 while the sun is down, 1 in the middle of the day, and round in between, the same in June as in December."""
+    rise, sett, noon = _sun_day(lat, lon, when.date(), tz_name)
+    if not rise or not sett or sett <= rise:
+        return 1.0 if noon > HORIZON else 0.0
+    half = (sett - rise) / 2
+    return round(max(0.0, 1.0 - ((when - rise - half) / half) ** 2), 3)

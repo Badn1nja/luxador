@@ -135,6 +135,11 @@ its room, and the newest word counts.
 
 Lantern is also the remote control: each light, or all of them, to a level and a warmth that holds until the room empties.
 
+## Next to Adaptive Lighting and Magic Areas (built, v0.33.0)
+
+Nearly everything the two do for lights is here too. What isn't is listed in
+[COMPARISON.md](COMPARISON.md). Speakers and TVs are only listened to: what's playing tells one state from another.
+
 ## Charts (built)
 
 Day, week and year on one page (`charts.py`), all drawn the same way: time by light level, in one blue. "Planned" is the

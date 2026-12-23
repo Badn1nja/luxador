@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.33.0
+
+**What you change yourself stays, and Lantern now does nearly everything Adaptive Lighting and Magic Areas do for lights.** What it
+doesn't do is in [the comparison](https://github.com/Badn1nja/luxador/blob/main/docs/COMPARISON.md).
+
+**When you change a light yourself**, at the wall, with a remote or in Home Assistant:
+
+- **It stays exactly there** until the room empties. It used to drift back while you were still in. If you liked that, choose
+  "Not long: it wears off slowly" on the room's Lights page, or have it last a set time.
+- **Only what you changed is kept.** Dim a lamp and its colour still follows the day; pick a colour and its brightness does.
+- **A light you just switch on** stays on, also in daylight, at the right level for the time of day. Or as it came on, if you
+  choose that.
+- What automations do can be kept too, for remotes that work through one. Lantern never learns from those.
+
+**Each light**, on the Lights page:
+
+- **Comes on**: whenever it's dark, only when you walk into the dark, only when you stay a while, only in a state that uses it, or
+  only when you switch it on.
+- **While the room is asleep**: off, very dim, or a night light that's off the rest of the day.
+- Colour only, set once and then left alone, and brightness first and then colour.
+
+**Who's in**, on the Sensors page:
+
+- Sensors that only keep a room in use, doors (someone behind a shut door is still in), and a longer wait after a long stay.
+- People, trackers and switches can say someone's in, and so can a sensor that names the room.
+- **When the room is asleep**: pick a switch or schedule, and only the lights meant for it come on.
+
+**And:**
+
+- **TV and music are told apart.** An evening with music is a different state from one with a film, and either can start a state.
+  Players are only listened to, never controlled. If a room has a speaker, its states are worked out again after the update.
+- **Colour can follow the sun** instead of the clock, on Light level.
+- **A room can show "in use" in Home Assistant**, for your automations. Add it on the room's Settings page.
+- A light Home Assistant no longer has is shown as gone, instead of being sent commands.
+- Fixed: a light switched off at the wall while it was fading up could come back on.
+- Fixed: a light set by hand just as Lantern was changing it could be put back to Lantern's level.
+
 ## 0.32.0
 
 **Spots have a switch of their own.** A spot is a part of a room, such as the sofa or a desk.

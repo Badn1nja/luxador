@@ -250,7 +250,10 @@ def room_from_dict(data: dict[str, Any]) -> RoomConfig:
         zones[str(zname)] = _parse_zone(str(zname), zraw)
     presence = PresenceConfig(
         sensors=[str(s) for s in pres_raw.get("sensors", [])],
+        keep=[str(s) for s in pres_raw.get("keep") or []],
+        doors=[str(s) for s in pres_raw.get("doors") or []],
         clear_delay_seconds=int(pres_raw.get("clear_delay_seconds", 180)),
+        **{k: int(pres_raw[k]) for k in ("asleep_delay_seconds", "long_after_minutes", "long_delay_seconds") if pres_raw.get(k) is not None},
         zones=zones,
         signals=_parse_signals(pres_raw.get("signals"), "room"),
     )
@@ -263,7 +266,9 @@ def room_from_dict(data: dict[str, Any]) -> RoomConfig:
         lux_peak_sensor=data.get("lux_peak_sensor") or None,
         media_sensor=(_media_list(data) or [None])[0],
         media_sensors=_media_list(data),
-        bedtime_entity=data.get("bedtime_entity", "input_boolean.bedtime_mode"),
+        media_kinds={str(e): k for e, k in (data.get("media_kinds") or {}).items()},
+        # Old hand-written layers could say "bedtime" without naming what that was
+        bedtime_entity=data.get("bedtime_entity") or ("input_boolean.bedtime_mode" if any("bedtime" in o.when for o in overlays) else None),
         standard=dict(data.get("standard") or {}),
         bulb_lux_gain={str(k): float(v) for k, v in data.get("bulb_lux_gain", {}).items()},
         punch_half_life_minutes=float(data.get("punch_half_life_minutes", 45.0)),

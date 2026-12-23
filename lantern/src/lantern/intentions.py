@@ -23,7 +23,7 @@ import json
 import math
 from datetime import datetime, timedelta, timezone
 from statistics import median
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -55,6 +55,7 @@ class Trigger(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["media", "entity", "schedule"]
     room: str | None = None          # None = every room
+    what: Literal["any", "tv", "music"] = "any"  # media: which kind has to play
     entity: str | None = None        # entity: e.g. input_boolean.yoga
     state: str = "on"
     days: list[int] = Field(default_factory=list)  # schedule: 0 = Monday; empty = every day
@@ -72,11 +73,13 @@ class Trigger(BaseModel):
                 raise ValueError("days are 0 (Monday) to 6 (Sunday)")
         return self
 
-    def fires(self, room: str, media: str, states: dict[str, Any], local: datetime) -> str | None:
+    def fires(self, room: str, media: str, states: dict[str, Any], local: datetime, playing: Iterable[str] = ()) -> str | None:
         """Why it fires right now, or None."""
         if self.room and self.room != room:
             return None
         if self.kind == "media":
+            if self.what != "any":
+                return ("the TV is on" if self.what == "tv" else "music is playing") if self.what in playing else None
             return "something is playing" if media in ("playing", "buffering") else None
         if self.kind == "entity":
             now = str((states.get(self.entity or "") or {}).get("state", "")).lower()
@@ -151,12 +154,16 @@ def ratio_of(corr: dict[str, Any]) -> float | None:
     return corr["to_pct"] / normal if normal and corr["to_pct"] > 0 else None
 
 
-def _playing(ctx: dict[str, Any]) -> bool:
-    return ctx.get("media") in ("playing", "buffering")
+def _playing(ctx: dict[str, Any]) -> str:
+    """"tv", "music" or nothing. Before 0.33 it wasn't known which, and that's taken to be the TV."""
+    kinds = ctx.get("playing")
+    if kinds is None:
+        kinds = ["tv"] if ctx.get("media") in ("playing", "buffering") else []
+    return "tv" if "tv" in kinds else "music" if kinds else ""
 
 
 def alike(a: dict[str, Any], b: dict[str, Any]) -> float:
-    """How alike two situations are: 1 same weekday, ½ same kind of day, 0 another time of day or the TV differs."""
+    """How alike two situations are: 1 same weekday, ½ same kind of day, 0 another time of day, or something else is playing."""
     if not a.get("local") or not b.get("local") or _playing(a) != _playing(b):
         return 0.0
     ta, tb = datetime.fromisoformat(a["local"]), datetime.fromisoformat(b["local"])
@@ -292,7 +299,7 @@ class IntentionEngine:
         return settled
 
     def step(self, room: str, occupied: bool, media: str, states: dict[str, Any], ctx: dict[str, Any],
-             now: datetime | None = None, looks_like: str | None = None) -> bool:
+             now: datetime | None = None, looks_like: str | None = None, playing: Iterable[str] = ()) -> bool:
         """Work out the room's state. True if it changed. `ctx` is the situation, as stored with a correction;
         `looks_like` is the saved state its history says it is in."""
         now = now or datetime.now(timezone.utc)
@@ -310,7 +317,7 @@ class IntentionEngine:
         else:
             new = None
             for i in self.here(room):
-                why = next((w for t in i.triggers if (w := t.fires(room, media, states, local))), None)
+                why = next((w for t in i.triggers if (w := t.fires(room, media, states, local, playing))), None)
                 if why:
                     new = {"id": i.id, "source": "trigger", "why": why}
                     break
@@ -454,7 +461,8 @@ class IntentionEngine:
             **(old.patterns if old else {}), room: [*(old.patterns.get(room, []) if old else []), *cand["keys"]]}})
         now = now or datetime.now(timezone.utc)
         for d in cand["dates"][-14:]:  # those days were this too, so the guess engine can recognise the next one
-            self.store.log_intention(room, iid, "named", {"local": f"{d}T{cand['at']}", "media": "playing" if cand["tv"] else "off"},
+            self.store.log_intention(room, iid, "named", {"local": f"{d}T{cand['at']}", "media": "playing" if cand["tv"] or cand.get("music") else "off",
+                                                          "playing": ["tv"] if cand["tv"] else ["music"] if cand.get("music") else []},
                                      now, closed=True)
         return new
 

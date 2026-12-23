@@ -12,12 +12,13 @@ import math
 import threading
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from statistics import median
 from typing import Any, Callable, Iterable
 
 from .models import RoomConfig
+from .presence import room_words
 from .states import assign_state, discover_states
 
 SLOT_MINUTES = 5
@@ -26,7 +27,7 @@ INTENTS = ["wake", "sleep", "nightlight", "evening", "day", "away"]
 NIGHTLIGHT_MAX_PCT = 15
 SLEEP_MIN_SLOTS = 36  # 3 h
 WAKE_SLOTS = 6  # 30 min
-_ON_WORDS = {"on", "home", "detected", "occupied", "open", "true"}
+_ON_WORDS = {"on", "home", "detected", "occupied", "open", "true", "playing"}
 _KEEP_ATTRS = ("brightness", "color_temp_kelvin", "rgb_color", "elevation")
 # A light sensor that goes quiet leaves its last reading behind. Darkness really can sit still all night, but a lit
 # room never reads exactly the same for hours: past this, the reading is old news and the sun decides instead.
@@ -63,11 +64,14 @@ class RoomEntities:
     zones: dict[str, list[str]]
     lux_in: str | None
     lux_out: str | None
-    media: list[str]
+    media: list[str]  # the ones to watch
     sun: str | None
+    music: list[str] = field(default_factory=list)  # and the ones to listen to
+    keep: list[str] = field(default_factory=list)   # only say someone's still there
+    names: frozenset[str] = frozenset()             # what a tracker calls this room
 
     def all(self) -> list[str]:
-        ids: set[str] = set(self.presence)
+        ids: set[str] = {*self.presence, *self.music, *self.keep}
         for ents in self.lights.values():
             ids.update(ents)
         for ents in self.zones.values():
@@ -83,7 +87,10 @@ def room_entities(cfg: RoomConfig, outdoor_lux: str | None = None, sun: str | No
         zones={z: list(zc.presence) for z, zc in cfg.presence.zones.items()},
         lux_in=cfg.lux_sensor,
         lux_out=outdoor_lux or None,
-        media=list(cfg.media_sensors),
+        media=cfg.players("tv"),
+        music=cfg.players("music"),
+        keep=list(cfg.presence.keep),
+        names=room_words(cfg),
         sun=sun or None,
     )
 
@@ -164,7 +171,7 @@ class Series:
             return None
         return v if t - self.times[i] <= (LUX_DARK_HOLD if v <= LUX_DARK else LUX_HOLD) else None
 
-    def any_on(self, start: datetime, end: datetime) -> bool | None:
+    def any_on(self, start: datetime, end: datetime, words: frozenset[str] = frozenset()) -> bool | None:
         """Was the entity on at any point in [start, end)? None if it was never known in that window."""
         i = self.idx(start)
         states = [self.states[i]] if i >= 0 else []
@@ -172,7 +179,7 @@ class Series:
         known = [s for s in states if s not in ("unavailable", "unknown")]
         if not known:
             return None
-        return any(s.lower() in _ON_WORDS for s in known)
+        return any(s.lower() in _ON_WORDS or (words and " ".join(s.lower().replace("_", " ").split()) in words) for s in known)
 
 
 def _bri_pct(state: str | None, attrs: dict) -> float | None:
@@ -205,7 +212,7 @@ def build_slots(
     location is known Echo computes it for every slot instead (more accurate than reading it back anyway).
     """
     series = {e: Series(rows) for e, rows in history.items() if rows}
-    out = []
+    out: list[dict[str, Any]] = []
     t = floor_slot(start.astimezone(tz))
     end_local = end.astimezone(tz)
     while t < end_local:
@@ -231,16 +238,23 @@ def build_slots(
             kelvin[role] = int(ks[0]) if ks else None
         known_lights = [v for v in lights.values() if v is not None]
 
-        pres = [series[e].any_on(s_utc, e_utc) for e in ents.presence if e in series]
+        seen = lambda e: series[e].any_on(s_utc, e_utc, ents.names) if e in series else None  # noqa: E731,B023
+        pres = [seen(e) for e in ents.presence]
         zones = {}
         for z, zents in ents.zones.items():
-            zv = [series[e].any_on(s_utc, e_utc) for e in zents if e in series]
+            zv = [seen(e) for e in zents]
             zones[z] = any(v for v in zv if v) if any(v is not None for v in zv) else None
         all_pres = [v for v in pres + list(zones.values()) if v is not None]
         occupied = (1 if any(all_pres) else 0) if all_pres else None
+        if occupied == 0 and out and out[-1]["occupied"] == 1 and any(seen(e) for e in ents.keep):
+            occupied = 1
 
-        playing = [st in ("playing", "buffering") for e in ents.media if (st := at(e)[0]) not in (None, "unavailable", "unknown")]
-        media = int(any(playing)) if playing else None  # any of them counts; not knowing isn't the same as off
+        def plays(players: list[str]) -> int | None:  # any of them counts; not knowing isn't the same as off
+            known = [st in ("playing", "buffering") for e in players if (st := at(e)[0]) not in (None, "unavailable", "unknown")]
+            return int(any(known)) if known else None
+        media, music = plays(ents.media), plays(ents.music)
+        if not ents.media and music is not None:
+            media = 0  # there's no TV in here to be on
         sun_state, sun_attrs = at(ents.sun)
         sun_elev = sun_attrs.get("elevation") if sun_state is not None else None
         if sun_fn is not None:
@@ -257,6 +271,7 @@ def build_slots(
             "occupied": occupied,
             "zones": [z for z, v in zones.items() if v],
             "media": media,
+            **({"music": music} if ents.music else {}),
             "lights": lights,
             "kelvin": kelvin,
             "set_by": set_by,
@@ -269,7 +284,7 @@ def build_slots(
 # --------------------------------------------------------------------------- 1.3 labels
 
 def _active(s: dict[str, Any]) -> bool:
-    return s.get("occupied") == 1 or (s.get("light_max") or 0) > 0 or s.get("media") == 1
+    return s.get("occupied") == 1 or (s.get("light_max") or 0) > 0 or s.get("media") == 1 or s.get("music") == 1
 
 
 def label_slots(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -287,7 +302,7 @@ def label_slots(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
         i = bisect_left(keys, w_start)
         while i < len(slots) and slots[i]["slot"] < w_end:
             s = slots[i]
-            quiet = s.get("light_max") is not None and s["light_max"] <= NIGHTLIGHT_MAX_PCT and s.get("media") != 1
+            quiet = s.get("light_max") is not None and s["light_max"] <= NIGHTLIGHT_MAX_PCT and s.get("media") != 1 and s.get("music") != 1
             if quiet:
                 run_start = i if run_start is None else run_start
                 if i - run_start + 1 > best[0]:
@@ -312,7 +327,7 @@ def label_slots(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         if s.get("light_max") is None and s.get("occupied") is None:
             continue  # no data, no label
-        if s.get("occupied") == 0 and not (s.get("light_max") or 0) and s.get("media") != 1:
+        if s.get("occupied") == 0 and not (s.get("light_max") or 0) and s.get("media") != 1 and s.get("music") != 1:
             s["intent"] = "away"
         elif _active(s):
             elev = s.get("sun_elev")
@@ -853,7 +868,7 @@ class DataLab:
             "roles": list(self.rooms[room].bulbs),
         }
 
-    def live_state(self, room: str, occupied: bool, media_playing: bool, zones: dict[str, bool] | None,
+    def live_state(self, room: str, occupied: bool, playing: list[str], zones: dict[str, bool] | None,
                    since_active_min: float | None, now: datetime | None = None) -> dict[str, Any] | None:
         """Which discovered state the room is in right now (nearest centre in context space), or None."""
         model = self.states(room)
@@ -863,7 +878,7 @@ class DataLab:
         states = getattr(self.bridge, "states", {}) or {}
         sun = ((states.get(self.settings.get("sun_entity", "sun.sun")) or {}).get("attributes") or {}).get("elevation")
         ctx = {"minute_of_day": now.hour * 60 + now.minute, "daytype": "weekend" if now.weekday() >= 5 else "weekday",
-               "sun_elev": sun, "occupied": 1 if occupied else 0, "media": 1 if media_playing else 0,
+               "sun_elev": sun, "occupied": 1 if occupied else 0, "media": int("tv" in playing), "music": int("music" in playing),
                "zones": [z for z, on in (zones or {}).items() if on], "_since_active": since_active_min}
         sid = assign_state(model, ctx)
         st = next((x for x in model["states"] if x["id"] == sid), None)

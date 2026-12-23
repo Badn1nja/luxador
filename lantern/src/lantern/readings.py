@@ -190,6 +190,7 @@ class Readings:
                 "occupied": inp.occupied if self.rt.live else None,
                 "held": bool(snap and snap.room_held),  # nobody seen now, but the clear delay is still running
                 "sensors": [self.entity(e) for e in self.cfg.presence.sensors],
+                "others": [self.entity(e) for e in self.cfg.presence.keep] + [{**self.entity(e), "door": True} for e in self.cfg.presence.doors],
                 "zones": {z: {"occupied": inp.zones.get(z, False) if self.rt.live else None,
                               "sensors": [self.entity(e) for e in zc.presence]} for z, zc in zones.items()},
             },

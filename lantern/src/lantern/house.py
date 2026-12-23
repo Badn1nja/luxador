@@ -40,8 +40,33 @@ def classify(entity_id: str, state: dict[str, Any] | None) -> str | None:
     return None
 
 
+_LISTENING = re.compile(r"speaker|sonos|homepod|(?:^|[_ ])echo(?:[_ ]|$)|nest[_ ]?(?:mini|audio|hub)|home[_ ]?mini|music|spotify|hi-?fi|stereo|radio")
+
+
+def media_kind(entity: str, state: dict[str, Any] | None) -> str:
+    """Something to watch or something to listen to? A first guess, shown on the room's Sensors page to put right."""
+    attrs = (state or {}).get("attributes") or {}
+    if attrs.get("device_class") in ("tv", "speaker"):
+        return "music" if attrs["device_class"] == "speaker" else "tv"
+    return "music" if _LISTENING.search(f"{entity.split('.', 1)[-1]} {attrs.get('friendly_name') or ''}".lower()) else "tv"
+
+
+def sensor_kind(entity: str, state: dict[str, Any] | None, names: set[str]) -> str | None:
+    """What else can be used as a sensor: other things that say someone's here, doors, and switches."""
+    domain, attrs = entity.split(".", 1)[0], (state or {}).get("attributes") or {}
+    if domain == "binary_sensor" and attrs.get("device_class") in ("door", "opening", "garage_door"):
+        return "doors"
+    if domain in ("input_boolean", "schedule", "binary_sensor"):
+        return "switches"
+    if domain in ("person", "device_tracker"):
+        return "trackers"
+    if domain == "sensor" and not attrs.get("unit_of_measurement") and " ".join(str((state or {}).get("state") or "").lower().replace("_", " ").split()) in names:
+        return "trackers"  # it says which room someone is in, and that's one of yours
+    return None
+
+
 def room_entities(cfg: RoomConfig) -> set[str]:
-    ids: set[str] = set(cfg.presence.sensors)
+    ids: set[str] = {*cfg.presence.sensors, *cfg.presence.keep, *cfg.presence.doors}
     for ents in cfg.bulbs.values():
         ids.update(ents)
     for z in cfg.presence.zones.values():

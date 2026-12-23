@@ -113,9 +113,10 @@ def test_patterns_that_are_one_thing_are_one_state():
 
 
 def test_names_say_what_it_is():
-    assert auto_name(20 * 60, True, ["sofa"]) == "Evening, TV and sofa"
-    assert auto_name(8 * 60, False, [], "Weekday") == "Weekday early morning"
-    assert auto_name(23 * 60, False, ["desk_kwn"], "Weekend") == "Weekend late evening, desk kwn"
+    assert auto_name(20 * 60, "TV", ["sofa"]) == "Evening, TV and sofa"
+    assert auto_name(20 * 60, "music", ["sofa"]) == "Evening, music and sofa"
+    assert auto_name(8 * 60, "", [], "Weekday") == "Weekday early morning"
+    assert auto_name(23 * 60, "", ["desk_left"], "Weekend") == "Weekend late evening, desk left"
 
 
 def test_an_unfamiliar_situation_is_not_forced_into_the_nearest_pattern():

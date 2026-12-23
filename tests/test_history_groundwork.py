@@ -67,7 +67,7 @@ def test_other_entities_still_use_last_changed():
 def test_who_set_a_level_is_recognised_and_reaches_the_grid(tmp_path):
     assert classify_context(AL_CONTEXT)[0] == "adaptive_lighting"
     store, seen = EchoStore(tmp_path / "t.db"), []
-    br = HABridge("http://ha", "t", dry_run=False, on_external_light_change=lambda *a: seen.append(a[3]),
+    br = HABridge("http://ha", "t", dry_run=False, on_external_light_change=lambda *a, **kw: seen.append(a[3]),
                   on_state_change=lambda e, st: store.store_history(d.normalize_history([{**st, "entity_id": e}]), "live"))
     br.own_user_id = "flint"
     person = {"id": "p", "parent_id": None, "user_id": "kim"}
@@ -82,7 +82,7 @@ def test_who_set_a_level_is_recognised_and_reaches_the_grid(tmp_path):
 
 def test_a_slow_fade_is_not_mistaken_for_a_person(monkeypatch):
     seen = []
-    br = HABridge("http://ha", "t", dry_run=False, on_external_light_change=lambda *a: seen.append(a[2:4]))
+    br = HABridge("http://ha", "t", dry_run=False, on_external_light_change=lambda *a, **kw: seen.append(a[2:4]))
     br.own_user_id = "flint"
 
     async def sent(*_):
@@ -94,7 +94,7 @@ def test_a_slow_fade_is_not_mistaken_for_a_person(monkeypatch):
         role="lamp", entities=["light.a"], on=True, brightness_pct=80, color=ColorOutput(mode="keep"),
         breakdown=BrightnessBreakdown(), transition_s=900)))
     real = time.monotonic
-    monkeypatch.setattr("lantern.ha_bridge.time.monotonic", lambda: real() + 300)  # five minutes into the fade
+    monkeypatch.setattr("lantern.ha_bridge._clock", lambda: real() + 300)  # five minutes into the fade
     br._handle_state_event(_event(_light(51), _light(77)))
     assert seen == []
     br._handle_state_event(_event(_light(77), _light(250)))  # brighter than we ever asked for: not us
@@ -104,7 +104,7 @@ def test_a_slow_fade_is_not_mistaken_for_a_person(monkeypatch):
 
 def test_a_bulb_dropping_out_is_nobodys_decision():
     seen = []
-    br = HABridge("http://ha", "t", on_external_light_change=lambda *a: seen.append(a))
+    br = HABridge("http://ha", "t", on_external_light_change=lambda *a, **kw: seen.append(a))
     gone = _light(None, state="unavailable")
     br._handle_state_event(_event(_light(200), gone))
     br._handle_state_event(_event(gone, _light(200)))

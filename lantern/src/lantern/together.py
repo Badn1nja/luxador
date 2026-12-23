@@ -38,6 +38,7 @@ def signal_columns(slots: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for z in zones:
         col(f"zone.{z}", f"at {z}", "zone", lambda s, z=z: z in (s.get("zones") or []))
     col("tv", "TV on", "media", lambda s: None if s.get("media") is None else s["media"] == 1)
+    col("music", "music on", "media", lambda s: None if s.get("music") is None else s["music"] == 1)
     col("dark", "dark outside", "sun", lambda s: None if s.get("sun_elev") is None else s["sun_elev"] < 0)
     roles = sorted({r for s in slots for r in (s.get("lights") or {})})
     for r in roles:

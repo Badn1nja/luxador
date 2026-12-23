@@ -56,11 +56,54 @@ light** sets them all at once. A light goes to exactly what you choose, at any h
 
 This needs dry run to be off, since in dry run nothing reaches your lights.
 
+## When you change a light yourself
+
+At the wall, with a remote or in Home Assistant, you win too. What you chose is kept, and Lantern minds the rest:
+
+- **Dim a lamp** and it stays exactly there, while its colour still follows the day.
+- **Pick a colour** and that stays, while its brightness follows the day.
+- **Switch it off** and it stays off.
+- **Just switch it on** and it stays on, also in daylight, at the right level for the time of day.
+
+That lasts until the room empties. On the room's **Lights** page you can have it last a set time instead, or wear off slowly.
+There you can also have a light you just switch on stay as it came on, and have Lantern keep what automations do, for remotes that
+work through one. A light switched on in an empty room stays on until someone has been in and left.
+
+## What each light does by itself
+
+Under **What it does by itself** on the Lights page:
+
+| Setting | What |
+|---|---|
+| Follows | brightness and colour, only one of them, one fixed level, or just on and off |
+| Comes on | whenever it's dark; only when you walk into the dark; only when you stay a while; only in a state that uses it; or only when you switch it on. It always goes off by itself |
+| While the room is asleep | stays off, very dim, or very dim and off the rest of the day (a night light) |
+| Set it once, then leave it | it gets its level when it comes on, and keeps that until it goes off |
+| Brightness first, then colour | for bulbs that ignore one of the two when they come together |
+
+## Who's in
+
+On a room's **Sensors** page, anything that says someone is there can be a sensor: presence, a switch, a person, a tracker, or a
+sensor that names the room you're in. For people who sit still there's more:
+
+- **Only keeps it in use**: a sensor that can't say someone came in, only that they're still there.
+- **Doors**: someone seen with every door shut is still in, however quiet they are, until one opens.
+- **A long stay**: after ten minutes, say, wait longer before the room counts as empty.
+
+**When the room is asleep** takes a switch, schedule or sensor. While it's on, only the lights you chose for it come on, very dim.
+Going to sleep or waking up undoes what was set by hand.
+
+**For your automations**, the room's **Settings** page can add a helper that shows whether the room is in use.
+
 ## States
 
 A state is something a room does again and again, such as "Weekday evening, TV and sofa". Lantern finds them in the
 room's own history, once something has happened on at least three days. None are made up. On **States** you can see when
 each one happens and what each light does then, as a share of what the curve would give.
+
+**TV and music** make different states: an evening with music isn't the same as one with a film. Lantern sorts your players itself, and
+you can put it right on the room's **Sensors** page. It only listens to them, and never controls them. "The TV is on" and "Music is
+playing" can also start a state.
 
 A state only sets the lights if you turn on **Let it set the lights**. Once one has proved itself, the room's Now page asks if you want
 that: it has to have been right at least four times out of five, on at least six days, each judged by the other days. You can also rename it, change any light, say it's
@@ -83,11 +126,6 @@ flat. Once a room has three days of history after dark, its **Now** page offers 
 |---|---|
 | `dry_run` | On = log only, off = set the lights. The same switch as in General › Settings; the last change counts |
 | `tick_seconds` | How often rooms are re-evaluated |
-
-## When you change a light yourself
-
-In Home Assistant or at a switch, you win too. The light goes to exactly what you set, at any hour, and drifts back slowly
-while you stay in the room. If you switch it off, it stays off until the room empties. To have it stay put, set it in Lantern.
 
 ## Groups of lights
 

@@ -225,6 +225,25 @@ def _bucket_for_time(effective_time: datetime, active_overlays: list[str]) -> st
     return "night"
 
 
+def _white(kelvin: int, stage: str) -> ColorOutput:
+    return ColorOutput(mode="kelvin", kelvin=kelvin, rgb=kelvin_to_rgb(kelvin), stage=stage)
+
+
+def _waits(ls: LightSettings, inputs: RoomInputs, cfg: RoomConfig, intention: dict[str, Any] | None, role: str) -> str | None:
+    """Why this light isn't one to come on by itself right now, or None."""
+    if ls.asleep == "only":
+        return "it's only for when the room is asleep"
+    if ls.comes_on == "arrival" and not inputs.came_in_dark:
+        return "it only comes on when someone walks into the dark"
+    if ls.comes_on == "long" and inputs.visit_minutes < cfg.presence.long_after_minutes:
+        return f"it only comes on once someone has been in for {cfg.presence.long_after_minutes} minutes"
+    if ls.comes_on == "state" and not (intention and intention.get("id") != "normal" and role not in intention["off"]):
+        return "it only comes on during a state that uses it"
+    if ls.comes_on == "hand":
+        return "it only comes on when you switch it on"
+    return None
+
+
 def resolve_room(
     room_cfg: RoomConfig,
     schemas: dict[str, dict[str, Any]],
@@ -238,12 +257,14 @@ def resolve_room(
     pins: dict[str, dict[str, Any]] | None = None,
     intention: dict[str, Any] | None = None,
     said: dict[str, tuple[str, str]] | None = None,
+    settled: dict[str, tuple[int, ColorOutput]] | None = None,
 ) -> RoomEvaluation:
     """Resolve desired target & causal breakdown for every role in a room.
 
     overlay_weights: name -> 0..1 blend weight maintained by the runtime (eases overlays in/out over
     `blend_minutes`). If omitted, overlays whose condition is true apply at full weight.
     said: what someone said about the area as a whole, or one spot in it (places.py).
+    settled: where a light was when it came on, for the ones that are set once and then left.
     """
     punches = punches or {}
 
@@ -280,6 +301,7 @@ def resolve_room(
         darkness = inputs.darkness if inputs.darkness is not None else raw_d
         minute = effective_time.hour * 60 + effective_time.minute
         lid = night_lid(minute, house.curve)
+        asleep = inputs.bedtime
 
     for role, entities in room_cfg.bulbs.items():
         offline = [
@@ -314,7 +336,10 @@ def resolve_room(
             continue
 
         punch = punches.get(role)
-        held = bool(punch) and (punch.off or punch.level is not None)
+        held = bool(punch) and punch.held
+        turned_on = held and punch.on  # just switched on by hand: Lantern picks the level
+        if turned_on and word != "on":
+            word, word_why = None, ""  # newer than whatever was said about the room
         if not inputs.occupied and word != "on" and not (held and not punch.off) and not (standard and pin and pin.get("mode") == "pinned" and not word):
             roles_out[role] = RoleEvaluation(
                 role=role,
@@ -345,35 +370,53 @@ def resolve_room(
         gain = room_cfg.bulb_lux_gain.get(role, 40.0)
         if standard:
             curve = house.curve
-            zone_here = word == "on" or zone.mode == "join" or bool(inputs.zones.get(zname, False))
+            zone_here = word == "on" or turned_on or zone.mode == "join" or bool(inputs.zones.get(zname, False))
+            by_itself = not word and not turned_on
             trace.append({"stage": "presence", "out": None,
                           "note": ("someone's in" if inputs.occupied else "nobody's seen")
                           + ("" if zone_here else f", but not at {zname.replace('_', ' ')}")})
             if word:
                 trace.append({"stage": "area", "out": None, "note": word_why})
             trace.append({"stage": "darkness", "out": round(darkness, 2), "note": d_src})
-            lvl = 0.0 if word == "off" else level_at(1.0 if word == "on" else darkness, minute, curve, room_model.rhythm)
+            lvl = 0.0 if word == "off" else level_at(1.0 if word == "on" or turned_on else darkness, minute, curve, room_model.rhythm)
             note = f"at most {min(lid, brightest(minute, curve, room_model.rhythm)):.0f}% at this time of day"
             if lid < 100:
                 note += ", held down for the night" if lid <= curve.night_max_pct else ", easing towards or out of the night"
             if word != "off":
                 trace.append({"stage": "curve", "out": round(lvl, 1), "note": note})
+            if asleep and not word:
+                lvl = room_model.asleep_pct if turned_on or (lvl > 0 and ls.asleep != "off") else 0.0
+                trace.append({"stage": "asleep", "out": round(lvl, 1), "note": "the room is asleep" + (
+                    f", so it's kept at {room_model.asleep_pct:.0f}%" if lvl > 0 else "")})
+            elif by_itself and lvl > 0 and (wait := _waits(ls, inputs, room_cfg, intention, role)):
+                lvl = 0.0
+                trace.append({"stage": "light", "out": 0, "note": wait})
             if not zone_here:
                 lvl = zone.idle_pct if lvl > 0 else 0.0
                 trace.append({"stage": "light", "out": round(lvl, 1), "note": "its level while nobody's right there"})
             elif lvl > 0:
-                if ls.curve == "fixed":
-                    lvl, how = ls.fixed_pct, f"always {ls.fixed_pct:.0f}%"
-                elif ls.curve == "switch":
+                if ls.curve == "switch":
                     lvl, how = 100.0, "only on or off"
+                elif ls.curve == "colour_only":
+                    lvl, how = 100.0, "its brightness is left to you"
+                elif asleep and not word:
+                    how = ""
+                elif ls.curve == "fixed":
+                    lvl, how = ls.fixed_pct, f"always {ls.fixed_pct:.0f}%"
                 else:
                     lvl = lvl * ls.scale + ls.offset_pct
                     how = "just as the curve says" if ls.scale == 1 and not ls.offset_pct else (
                         f"{ls.scale:.0%} of the curve" + (f", {ls.offset_pct:+.0f}%" if ls.offset_pct else ""))
-                trace.append({"stage": "light", "out": round(max(0.0, lvl), 1), "note": how})
+                if how:
+                    trace.append({"stage": "light", "out": round(max(0.0, lvl), 1), "note": how})
             base_pct = max(0.0, min(100.0, lvl))
-            if ls.curve == "natural":
-                base_color = evaluate_schema(curve.colour_schema, schemas, effective_time, elapsed_in_mode)
+            if ls.curve in ("natural", "colour_only"):
+                if asleep and not word:
+                    base_color = _white(room_model.asleep_kelvin, "asleep")
+                elif curve.colour_by == "sun" and inputs.sun_share is not None:
+                    base_color = _white(round(curve.warmest_k + (curve.coolest_k - curve.warmest_k) * inputs.sun_share), "as high as the sun")
+                else:
+                    base_color = evaluate_schema(curve.colour_schema, schemas, effective_time, elapsed_in_mode)
                 if ls.kelvin_offset and base_color.mode == "kelvin" and base_color.kelvin:
                     k = base_color.kelvin + ls.kelvin_offset
                     base_color = base_color.model_copy(update={"kelvin": k, "rgb": kelvin_to_rgb(k)})
@@ -398,16 +441,17 @@ def resolve_room(
             base_color = ColorOutput(mode="keep", stage="no_base_rule")
             matched_desc = "no base rule matched"
 
-        if word and not standard:
-            base_pct, matched_desc = (base_pct or 100.0) if word == "on" else 0.0, word_why
+        if (word or turned_on) and not standard:
+            base_pct, matched_desc = 0.0 if word == "off" else base_pct or 100.0, word_why or "switched on by hand"
+        quiet = standard and asleep and not word  # nothing leans on the level of a room that's asleep
 
         # The intention leans on whatever the room needs right now: a share of it, never a level of its own
-        if intention and base_pct > 0 and not word:
+        if intention and base_pct > 0 and not word and not quiet:
             note = None
-            if role in intention["off"]:
+            if role in intention["off"] and not turned_on:
                 base_pct, note = 0.0, f"{intention['name']}: this light stays off"
             elif (share := intention.get("levels", {}).get(role, intention["scale"])) != 1.0 \
-                    and not (ls and ls.curve in ("fixed", "switch")):
+                    and role not in intention["off"] and not (ls and ls.curve in ("fixed", "switch", "colour_only")):
                 base_pct = max(1.0, min(100.0, base_pct * share))
                 note = f"{intention['name']}: {share:.0%} of normal"
             if intention["kelvin_offset"] and base_color.mode == "kelvin" and base_color.kelvin:
@@ -421,7 +465,7 @@ def resolve_room(
         working_pct = base_pct
         working_color = base_color
 
-        for ov in [] if word else active_overlays:
+        for ov in [] if word or quiet or turned_on else active_overlays:
             for ov_rule in ov.rules:
                 if ov_rule.role == role and _condition_matches(ov_rule.condition, effective_time, inputs):
                     new_pct = evaluate_brightness_spec(
@@ -451,7 +495,7 @@ def resolve_room(
         # 3. Apply Luxie Learned Baseline Offset + User Punching-Bag Residual
         # Only add learned/punch offsets if role is active (>0) or explicitly punched on
         punch_residual = compute_punch_residual(punch, now)
-        if standard and working_pct > 0 and ls.curve != "switch":  # limits are for what Lantern does, not for what people do
+        if standard and working_pct > 0 and ls.curve not in ("switch", "colour_only"):  # limits are for what Lantern does, not for what people do
             low, high = ls.min_pct, min(ls.max_pct, lid)
             limited = max(low, min(high, working_pct))
         else:
@@ -472,39 +516,48 @@ def resolve_room(
         if offline:
             notes.append(f"Skipped offline bulbs cleanly: {', '.join(offline)}")
 
-        if held:
+        if held and not punch.on:
             final_pct, applied_learned = round(punch.level or 0), 0.0
-            if punch.kelvin:
-                working_color = ColorOutput(mode="kelvin", kelvin=punch.kelvin, rgb=kelvin_to_rgb(punch.kelvin), stage="by hand")
         elif (working_pct <= 0.0 and punch_residual <= 0.0):
             final_pct = 0
             applied_learned = 0.0
         else:
             applied_learned = 0.0
             final_pct = int(max(1 if working_pct > 0 else 0, min(100, round(limited + punch_residual))))
-            if season and final_pct > 0 and season.get("boost_now_pct"):
+            if turned_on and final_pct <= 0:
+                final_pct = max(1, round(house.curve.min_pct)) if standard else 1  # it was asked to be on
+            if season and not quiet and final_pct > 0 and season.get("boost_now_pct"):
                 boosted = int(min(100, round(final_pct * (1 + season["boost_now_pct"] / 100.0))))
                 if boosted != final_pct:
                     notes.append(f"Winter lift +{season['boost_now_pct']:.0f}% ({season['day']['day_hours']:.1f} h of daylight)")
                 final_pct = boosted
-            if season and final_pct > 0 and season.get("kelvin_now") and working_color.mode == "kelvin" and working_color.kelvin:
+            if season and not quiet and final_pct > 0 and season.get("kelvin_now") and working_color.mode == "kelvin" and working_color.kelvin:
                 k = int(working_color.kelvin + season["kelvin_now"])
                 working_color = working_color.model_copy(update={"kelvin": k, "rgb": kelvin_to_rgb(k)})
+        if standard and ls.once and final_pct > 0 and (not held or turned_on) and role in (settled or {}):
+            final_pct, working_color = settled[role]
+        if punch and punch.coloured:
+            working_color = _white(punch.kelvin, "by hand") if punch.kelvin else ColorOutput(mode="rgb", rgb=punch.rgb, stage="by hand")
 
         if standard:
-            if overlay_delta or season:
+            if overlay_delta or (season and not quiet):
                 trace.append({"stage": "layers", "out": round(working_pct, 1),
                               "note": ", ".join(n for n in notes if "easing" in n or "Winter" in n or "Season" in n) or "extras"})
-            if final_pct > 0 and not held and not punch_residual and ls.curve != "switch":
+            if final_pct > 0 and (not held or turned_on) and not punch_residual and ls.curve not in ("switch", "colour_only") and not ls.once:
+                high = max(high, min(house.curve.min_pct, 100.0)) if turned_on else high
                 final_pct = int(max(low, min(high, final_pct)))  # the winter lift has limits too
             if round(limited) != round(working_pct):
                 trace.append({"stage": "clamp", "out": round(limited), "note": f"kept between {low:.0f}% and {high:.0f}%"})
-            if held:
-                trace.append({"stage": "manual", "out": final_pct, "note": ("switched off" if punch.off else f"set to {final_pct}%")
-                              + (" by you" if punch.actor == "you" else " by hand") + (", until the room empties" if inputs.occupied else "")})
+            if ls.once and not held and role in (settled or {}):
+                trace.append({"stage": "light", "out": final_pct, "note": "set when it came on, and left since"})
+            what = [] if not punch else ["switched off" if punch.off else "switched on" if punch.on else f"set to {final_pct}%"] if held else []
+            what += ["its colour chosen" if what else "colour chosen"] if punch and punch.coloured and final_pct > 0 else []
+            if what:
+                trace.append({"stage": "manual", "out": final_pct, "note": " and ".join(what) + (" by you" if punch.actor == "you" else " by hand") + (
+                    f", until {punch.until:%H:%M}" if punch.until else ", until the room empties" if inputs.occupied else "")})
             elif punch_residual:
                 trace.append({"stage": "manual", "out": final_pct, "note": f"changed by hand, {punch_residual:+.0f}% and wearing off"})
-            if pin and pin.get("mode") in ("pinned", "off") and not word and not held:
+            if not quiet and pin and pin.get("mode") in ("pinned", "off") and not word and not held:
                 final_pct = int(pin.get("brightness") or 0) if pin["mode"] == "pinned" else 0
                 if pin["mode"] == "pinned" and pin.get("kelvin"):
                     k = int(pin["kelvin"])
@@ -532,7 +585,9 @@ def resolve_room(
                 trace=trace,
             ),
             offline_entities=offline,
-            by_person=held,
+            by_person=held and not turned_on,
+            own_level=bool(standard and ls.curve == "colour_only" and final_pct > 0 and (not held or turned_on)),
+            separate=bool(standard and ls.separate),
         )
 
     return RoomEvaluation(

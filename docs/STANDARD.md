@@ -37,7 +37,9 @@ Every setting has a default, a range, and one place it lives.
 | `night_max_pct` | 35 | 0–100 | cap on brightness during the night window |
 | `wind_down_min` | 120 | 0–300 | minutes over which the cap eases down to the night level before `night_from` |
 | `wake_up_min` | 45 | 0–180 | minutes over which it eases back up after `night_to` |
-| `colour_schema` | `sun` | a schema name | colour by time of day for `natural` lights |
+| `colour_by` | `clock` | `clock` · `sun` | `clock` = the `colour_schema`: the same colours at the same hours, all year. `sun` = from `warmest_k` with the sun down to `coolest_k` when it's at its highest that day, in a smooth arc (needs the house's location) |
+| `colour_schema` | `sun` | a schema name | colour by time of day for `natural` lights, with `colour_by: clock` |
+| `warmest_k` / `coolest_k` | 2200 / 5000 | 1500–4000 / 2500–6500 | the two ends for `colour_by: sun`; `coolest_k` is never below `warmest_k` |
 | `darkness_source` | `ambient` | `ambient` · `sun` | `ambient` = room lux minus what our own lights add; `sun` = sun elevation only |
 
 **Darkness** `d` (0 = bright, 1 = dark) from ambient lux, on a log scale:
@@ -68,6 +70,33 @@ unknown, negative or non-numeric values are "not reporting". The words follow th
 the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`, **sunny** when daylight is also at least
 3 × `bright_lux`.
 
+### Room · who's in (`presence`)
+
+A room is in use when one of its sensors sees someone. A sensor can be anything that says so: a presence sensor, a switch, a
+media player, a person or device tracker, or a sensor that names the room someone is in (its state is this room's name).
+
+| Setting | Default | Range | Meaning |
+|---|---|---|---|
+| `clear_delay_seconds` | 180 | ≥ 0 | unseen for this long = empty |
+| `keep` | [] | sensors | these keep a room in use, and never start it |
+| `doors` | [] | door sensors | someone seen with every door shut is still in until one opens, or 6 hours go by without seeing them. The first 90 s after a door moves don't count: they may be on their way out |
+| `long_after_minutes` | 10 | 1–240 | how long in the room is a long stay |
+| `long_delay_seconds` | — | ≥ 0 | after a long stay, unseen for this long = empty. Never shorter than `clear_delay_seconds` |
+| `bedtime_entity` | — | an entity | on = the room is asleep |
+| `asleep_delay_seconds` | — | ≥ 0 | the same, while the room is asleep |
+| `media_kinds` | {} | player → `tv` · `music` | what each player is for. Sorted once from what Home Assistant says it is; yours to put right. Players are only listened to, never controlled |
+
+### Room · changes by hand, and sleep (`rooms.<name>`)
+
+| Setting | Default | Range | Meaning |
+|---|---|---|---|
+| `by_hand` | `empty` | `empty` · `time` · `fade` | how long a change made outside Lantern lasts: until the room empties, for `by_hand_min` (or until it empties, if that's sooner), or wearing off with a half-life of 45 min |
+| `by_hand_min` | 120 | 5–720 | minutes, for `time` |
+| `switched_on` | `adapt` | `adapt` · `keep` | a light that's switched on without saying how bright: gets the level for the time of day, or stays as it came on |
+| `automations_hold` | false | bool | an automation's change is kept like one by hand. It never counts as evidence |
+| `asleep_pct` | 5 | 1–100 | how bright the lights are that may come on while the room is asleep |
+| `asleep_kelvin` | 2200 | 1500–6500 | and their colour |
+
 ### Zone (`zones.<name>`)
 
 | Setting | Default | Range | Meaning |
@@ -81,7 +110,11 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
 | `enabled` | true | bool | false = Lantern never touches this light |
-| `curve` | `natural` | `natural` · `brightness_only` · `fixed` · `switch` | natural = curve + colour; brightness_only = leave colour alone; fixed = `fixed_pct` whenever needed; switch = on/off only |
+| `curve` | `natural` | `natural` · `brightness_only` · `colour_only` · `fixed` · `switch` | natural = curve + colour; brightness_only = leave colour alone; colour_only = on, off and colour, and leave how bright alone; fixed = `fixed_pct` whenever needed; switch = on/off only |
+| `comes_on` | `dark` | `dark` · `arrival` · `long` · `state` · `hand` | when it comes on by itself: whenever it's needed; only when someone walks into the dark (not when it gets dark around them); only once someone has been in for `long_after_minutes`; only in a state that uses it; never, only by hand. It goes off by itself either way |
+| `asleep` | `off` | `off` · `dim` · `only` | while the room is asleep: stays off; at `asleep_pct` when it would be on; the same, and off the rest of the day |
+| `once` | false | bool | gets its level and colour when it comes on, and keeps those until it goes off |
+| `separate` | false | bool | brightness first, then colour, for bulbs that ignore one of the two when they come together |
 | `fixed_pct` | 80 | 1–100 | level for `fixed` |
 | `scale` | 1.0 | 0.25–2.0 | multiplies the curve (this lamp brighter/dimmer than the room) |
 | `offset_pct` | 0 | −50–50 | added after scaling |
@@ -101,8 +134,26 @@ the lights do: **dark** `d ≥ 0.85`, **dim** `0 < d < 0.85`, **bright** `d = 0`
 At run time, on top of the settings: the **switch** (§7) of the light's spot or room, if it isn't on automatic, replaces everything up to changes by
 hand. Otherwise the room's **state** (§6), then **layers** (TV, party, sleep, wake, seasonal lift; each eases in and
 out), then **pins** from learned patterns (pinned / off / ignore for a light in a learned pattern; a moment unlike any pattern
-matches none), then **changes by hand**: set in Lantern, a level holds until the room empties; made elsewhere, it wears off over the
-half-life. Off lasts until the room empties. A pin does outrank a change that's wearing off.
+matches none), then **changes by hand**. A pin does outrank a change that's wearing off.
+
+**Changes by hand.** Only what someone changed is held, and Lantern keeps minding the rest:
+
+| Someone… | Held | Still Lantern's |
+|---|---|---|
+| sets a level | that level, exactly | the colour |
+| picks a colour | that colour | the brightness |
+| switches it off | off | |
+| switches it on, without saying how bright | on, also in daylight | the level for the time of day, and the colour. With `switched_on: keep`, only the colour |
+
+* It lasts until the room empties, or as `by_hand` says. Set in Lantern it's always until the room empties.
+* Switched on in a room where nobody has been seen, a light stays on until someone has been in and left: maybe nothing in there
+  can see them. From Lantern's own page it's 6 hours at most.
+* Back to about the level it would have anyway (within 3 %) is automatic again.
+* Falling asleep and waking up let go of everything set by hand before it, and so does a new word about the room or spot (§7).
+* Who did it is worked out from Home Assistant's context. A person and a switch or remote count. An automation doesn't, unless
+  `automations_hold` is on. Adaptive Lighting never does.
+* A bulb that reports late where Lantern's own fade had got to isn't a person. One that someone sets while Lantern is fading
+  it is theirs, and a command that was already on its way is taken back.
 
 ## 4. The pipeline (every tick, every light)
 
@@ -114,23 +165,26 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 | 1b | `area` | only when the room or the light's spot is switched (§7): on = as if fully dark, for every light; off = 0; alone = nothing is sent. States, layers and pins are skipped |
 | 2 | `darkness` | `d` from ambient lux (or the sun), smoothed so a passing cloud doesn't flick lights |
 | 3 | `curve` | general curve with the room's shape of the day → base level; night cap, eased in and out |
-| 4 | `light` | the light's curve mode, × scale, + offset |
+| 3b | `asleep` | only while the room is asleep: `asleep_pct` for the lights meant for it, 0 for the others. States, layers, pins and the seasonal lift are skipped |
+| 4 | `light` | whether it's one to come on now (`comes_on`), then the light's curve mode, × scale, + offset |
 | 4b | `intention` | the room's state, if one is on: × its share of the usual level, or the light's own share, warmer/cooler, or off for lights it silences. `fixed` and `switch` lights keep their level |
 | 5 | `layers` | TV / party / sleep / wake blended by weight; seasonal lift |
 | 6 | `clamp` | the light's min/max and the night cap: limits on what Lantern does by itself |
-| 7 | `manual` | what a person did: exactly the level they set. From Lantern's own page it holds, warmth too, whether or not anyone's seen; from anywhere else it wears off over the half-life. Off stays off until the room empties. No limit holds this back |
+| 7 | `manual` | what a person did (§3): exactly the level or colour they set, for as long as it's held, whether or not anyone's seen. No limit holds this back |
 | 8 | `pins` | pattern pin / off / ignore, when the moment fits a learned pattern |
-| 9 | `output` | fade time (soft start/stop); only sent if anyone could see the difference (1 % or 50 K), and never while a fade is still on its way there |
+| 9 | `output` | colour within what the bulb can do; `once` lights keep what they came on with; fade time (soft start/stop); only sent if anyone could see the difference (1 % or 50 K), and never while a fade is still on its way there |
 
 ## 5. Invariants (always true; tested)
 
-* What a person sets is what the light goes to, day or night. A light switched off by hand isn't switched on again while
-  someone is in.
+* What a person sets is what the light goes to and stays at, day or night. A light switched off by hand isn't switched on again
+  while someone is in.
+* What was decided just before someone changed a light is never carried out after it.
 * Out of touch with Home Assistant, Lantern does nothing at all: not knowing isn't the same as nobody in.
 * A bulb is only ever set once: a Home Assistant group that shares bulbs with another light is left alone.
 
-* Nobody present (after the clear delay) → the light is off, unless pinned, the room or its spot is switched on, or someone set the light
-  in Lantern since the room was last empty (at most 6 hours, if nobody's ever seen).
+* Nobody present (after the clear delay) → the light is off, unless pinned, the room or its spot is switched on, or someone set it or
+  switched it on since the room was last empty (§3).
+* A room that's asleep only has the lights on that are meant for it, or that someone switches on.
 * A light with `enabled: false`, or `ignore` pinned, or in a room or spot that's left alone, is never sent a command.
 * Output never exceeds the light's `max_pct`, or the night cap during the night window (pins excepted).
 * Dry run sends nothing to Home Assistant, not even what a person sets in Lantern; the page says so and offers to turn it off.
@@ -143,6 +197,9 @@ Each stage appears in the light's **trace** ("why is this light at 42 %?"), in t
 (Called *intentions* in the code and API.) A state is something a room does again and again, kept as a **lean on the
 general curve**, never a fixed level: a light at half of normal gets 30 % when the curve says 60 %, and 40 % when it says
 80 %. In a room bright enough to need no light, it stays off.
+
+**What's playing tells them apart.** The TV, music and quiet are three different moments, so an evening with music is never averaged
+into one with a film. With both on, it's the TV.
 
 **They come from the room's history** (`found.py`, `room_states.py`), not from a list. Learned patterns that amount to the
 same thing are joined, and one counts once it has happened on 3 days. Until you name it, a state is called after when and
@@ -165,7 +222,7 @@ would have given at that same moment. What counts:
 | `levels` | {} | room → light → 0.05–1.5 | your own share for a light, used instead of `learned` |
 | `off` | {} | room → light groups | lights you keep off meanwhile |
 | `patterns` | {} | room → learned patterns | the patterns in the history this state is made of |
-| `triggers` | [] | `media` · `entity` · `schedule` | what else starts it |
+| `triggers` | [] | `media` (`tv` · `music` · `any`) · `entity` · `schedule` | what else starts it |
 
 **Who wins:** a person's choice (until the room empties, at most 6 h) › triggers, by priority › recognised, for states with
 `auto` on, after the room has looked like it for 2 minutes › none. Choosing *Just the curve* holds off the others. A moment
@@ -204,6 +261,10 @@ until someone says otherwise.
 **In Home Assistant** (`Controls`, opt-in per room and per spot): an `input_select` helper that shows what goes for that place.
 A room's and a spot's that change within 2 s of each other were set together, by a scene say: the spot is then the exception, whichever
 is heard first. Lantern keeps what both sides last agreed on; whichever side differs from that has changed, and wins. A renamed helper is found again by its id; a deleted one is let go.
+
+**In use, for Home Assistant** (`InUse`, opt-in per room): an `input_boolean` helper that shows whether Lantern takes the room to be
+in use, delays and shut doors included. It only shows: switched by hand, it's put right. `POST /api/house/rooms/<room>/control
+{what: switch|in_use, spot?, on}` adds or removes either helper.
 
 ## 8. Serviceability
 

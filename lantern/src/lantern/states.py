@@ -1,7 +1,7 @@
 """Discovered states: let the data say what the house's states are (up to `max_states`, default 28).
 
 1. Each 5-minute slot becomes a *context* vector: time of day (on a circle), weekday/weekend, sun, presence,
-   each zone, TV, and time since last activity. Light levels are NOT in it: a state must never mean "the
+   each zone, TV or music, and time since last activity. Light levels are NOT in it: a state must never mean "the
    lights were on", or learning would just copy whatever the lights already did.
 2. Identical contexts are merged (weights = number of slots), which turns ~9k slots/month into a few
    hundred points, so a weighted k-means in pure Python is fast enough for a Raspberry Pi.
@@ -38,6 +38,12 @@ def _sun_bucket(e: float | None) -> str | None:
     return "night" if e < -6 else "twilight" if e < 0 else "low" if e < 15 else "high"
 
 
+def playing(s: dict[str, Any]) -> int | None:
+    """1 the TV is on, -1 there's music, 0 neither. Opposite ends, so an evening with music is never averaged into one
+    with a film. With both on it's the TV you're looking at."""
+    return -1 if s.get("music") == 1 and s.get("media") != 1 else s.get("media")
+
+
 def context_key(s: dict[str, Any], zones: list[str]) -> tuple:
     """Discrete context of a slot (time rounded to 30 min). Hashable, so identical contexts merge."""
     return (
@@ -46,7 +52,7 @@ def context_key(s: dict[str, Any], zones: list[str]) -> tuple:
         _sun_bucket(s.get("sun_elev")),
         s.get("occupied"),
         tuple(1 if z in (s.get("zones") or []) else 0 for z in zones),
-        s.get("media"),
+        playing(s),
         _since_bucket(s.get("_since_active")),
     )
 
@@ -151,6 +157,8 @@ def describe(members: list[dict[str, Any]], zones: list[str]) -> str:
         parts.append("nobody here")
     if sum(1 for s in members if s.get("media") == 1) / n >= 0.6:
         parts.append("TV on")
+    elif sum(1 for s in members if playing(s) == -1) / n >= 0.6:
+        parts.append("music on")
     since = Counter(_since_bucket(s.get("_since_active")) for s in members).most_common(1)[0]
     if since[0] and since[1] / n >= 0.6:
         parts.append({"now": "active", "<30m": "just quiet", "<2h": "quiet <2h", "<6h": "quiet <6h",

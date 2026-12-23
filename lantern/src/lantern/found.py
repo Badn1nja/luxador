@@ -22,7 +22,7 @@ from statistics import median
 from typing import Any, Callable
 
 from .kept import Kept
-from .states import _d2, _hour_ranges, describe, keys_match
+from .states import _d2, _hour_ranges, describe, keys_match, playing
 
 MIN_DAYS = 3            # separate days before a pattern counts
 DAY_SLOTS = 3           # 15 minutes of it makes a day count
@@ -139,22 +139,22 @@ def candidate(pattern: dict[str, Any], members: list[dict[str, Any]], zones: lis
     kept = kept_to(lights, all_used, all_ratios, dates[-PROOF_DAYS:])
     m = _typical_minute(members)
     n = len(members)
-    tv = sum(1 for s in members if s.get("media") == 1) >= 0.6 * n
+    tv, music = (sum(1 for s in members if playing(s) == k) >= 0.6 * n for k in (1, -1))
     spots = [z for z in zones if sum(1 for s in members if z in (s.get("zones") or [])) >= 0.6 * n]
     weekend = sum(1 for s in members if s["daytype"] == "weekend") / n
     return {
-        "auto_name": auto_name(m, tv, spots, "Weekday" if weekend <= 0.2 else "Weekend" if weekend >= 0.8 else ""),
+        "auto_name": auto_name(m, "TV" if tv else "music" if music else "", spots, "Weekday" if weekend <= 0.2 else "Weekend" if weekend >= 0.8 else ""),
         "minute": m, "zones": spots, "time": _hour_ranges(Counter(s["minute_of_day"] // 60 for s in members), n),
         "key": pattern["centroid"], "keys": pattern["keys"], "when": describe(members, zones), "days": n_days,
         "minutes_a_day": round(len(members) * 5 / n_days), "lights": lights, "brightness_unsure": unsure,
-        "dates": dates, "right": sum(kept), "tried": len(kept), "at": f"{m // 60:02d}:{m % 60:02d}", "tv": tv,
+        "dates": dates, "right": sum(kept), "tried": len(kept), "at": f"{m // 60:02d}:{m % 60:02d}", "tv": tv, "music": music,
     }
 
 
-def auto_name(minute: int, tv: bool, spots: list[str], days: str = "") -> str:
+def auto_name(minute: int, plays: str, spots: list[str], days: str = "") -> str:
     """"Late evening, TV and sofa": what it is, in words, until someone gives it a better name."""
     part = next(name for until, name in PARTS if minute < until)
-    where = (["TV"] if tv else []) + [z.replace("_", " ") for z in spots[:2]]
+    where = ([plays] if plays else []) + [z.replace("_", " ") for z in spots[:2]]
     return ((f"{days} {part.lower()}" if days else part) + (", " + " and ".join(where) if where else ""))[:40]
 
 
@@ -192,7 +192,7 @@ def stands_out(cand: dict[str, Any], norm: dict[str, dict[str, Any]]) -> bool:
 def one_thing(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Same place, same part of the day, and the lights used alike: two patterns of one state."""
     gap = abs(a["minute"] - b["minute"])
-    if a["tv"] != b["tv"] or a["zones"] != b["zones"] or min(gap, 1440 - gap) > SAME_TIME:
+    if a["tv"] != b["tv"] or a.get("music") != b.get("music") or a["zones"] != b["zones"] or min(gap, 1440 - gap) > SAME_TIME:
         return False
     x, y = ({v["light"]: v for v in c["lights"]} for c in (a, b))
 

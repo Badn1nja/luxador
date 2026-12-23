@@ -10,6 +10,7 @@ thing controlling each light. Learned from your house, never a black box.
 * **Learns** what goes together and what you change by hand, and turns it into suggestions. Never changes anything silently.
 * **Switches** whole rooms: automatic, on, off or leave alone, from Lantern or from Home Assistant.
 * **Sets** any light yourself, from the room's own page, until the room empties.
+* **Gives way**: what you change at the wall or in Home Assistant stays as you left it, and only that.
 * **Lights** each room: presence × darkness → the curve → each light's settings. It explains every level it sets.
 
 ## Install as a Home Assistant app
@@ -25,6 +26,7 @@ thing controlling each light. Learned from your house, never a black box.
 * **[docs/STANDARD.md](docs/STANDARD.md)**: HOUSE › ROOM › ZONE › LIGHT, every setting with its default and range,
   who wins when settings disagree, and the exact pipeline from sensors to a light level. If the code and the
   standard disagree, it's a bug.
+* **[docs/COMPARISON.md](docs/COMPARISON.md)**: Lantern next to Adaptive Lighting and Magic Areas, feature by feature.
 * **[docs/phase1-data.md](docs/phase1-data.md)**: what is recorded, how long it is kept, and what is worked out from it.
 
 ```

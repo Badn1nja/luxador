@@ -180,18 +180,28 @@ class Structure:
         self.echo.delete_structure(ROOM_KIND, room)
         self._log(room, "Removed this room; its lights were left as they were")
 
-    def update_room(self, room: str, **fields: Any) -> RoomConfig:
+    def update_room(self, room: str, what: str = "", **fields: Any) -> RoomConfig:
         raw = self.room_raw(room)
-        for k in ("friendly_name", "lux_sensor", "lux_peak_sensor"):
+        for k in ("friendly_name", "lux_sensor", "lux_peak_sensor", "bedtime_entity"):
             if k in fields and fields[k] is not None:
                 raw[k] = fields[k] or None
         if fields.get("media_sensors") is not None:
             raw["media_sensors"] = list(dict.fromkeys(e for e in fields["media_sensors"] if e))
+        if fields.get("media_kinds") is not None:
+            if set(fields["media_kinds"].values()) - {"tv", "music"}:
+                raise StructureError("a player is either tv or music")
+            raw["media_kinds"] = {**(raw.get("media_kinds") or {}), **fields["media_kinds"]}
+        for k in ("keep", "doors"):
+            if fields.get(k) is not None:
+                raw.setdefault("presence", {})[k] = list(dict.fromkeys(fields[k]))
+        for k in ("asleep_delay_seconds", "long_after_minutes", "long_delay_seconds"):
+            if fields.get(k) is not None:  # less than nothing: don't use it
+                raw.setdefault("presence", {})[k] = int(fields[k]) if fields[k] >= 0 else None
         if fields.get("presence") is not None:
             raw.setdefault("presence", {})["sensors"] = list(fields["presence"])
         if fields.get("clear_delay_seconds") is not None:
             raw.setdefault("presence", {})["clear_delay_seconds"] = int(fields["clear_delay_seconds"])
-        return self.save_room(raw, "Changed the room's setup")
+        return self.save_room(raw, what or "Changed the room's setup")
 
     # ------------------------------------------------------------------ zones
     def add_zone(self, room: str, name: str, presence: list[str] | None = None, lights: list[str] | None = None,

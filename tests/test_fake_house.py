@@ -50,7 +50,7 @@ class Home:
         return {e: r["brightness_pct"] if r["on"] else 0 for r in roles.values() for e in r["entities"]}
 
     def lit(self) -> dict[str, int]:
-        return {e: round(self.house.level(e)) for e in BULBS}
+        return {e: round(self.house.level(e)) if e in self.house.states else 0 for e in BULBS}
 
     def asked(self, *entities: str) -> list[dict]:
         return [a for a in self.house.asked if not entities or a["entity_id"] in entities]
@@ -81,6 +81,7 @@ def start(tmp_path, monkeypatch):
 
     def run(house: FakeHouse, room: bool = True, **change) -> Home:
         now = house.clock.datetime()
+        monkeypatch.setattr("lantern.ha_bridge._clock", lambda: house.clock.utc().timestamp())
         for name, mod in list(sys.modules.items()):
             if name.startswith("lantern.") and getattr(mod, "datetime", None) is datetime:
                 monkeypatch.setattr(mod, "datetime", now)
@@ -117,12 +118,14 @@ def test_the_lights_follow_someone_in_and_out(home):
     home.pass_time(steps=3)
     assert home.lit()[LAMP] == 50
     home.house.dim(LAMP, 0)
+    home.pass_time()
+    home.house.asked.clear()
     home.house.set(DESK, "on")
     home.pass_time(steps=3)
     assert all(home.lit().values())
     home.right()
     assert [a["entity_id"] for a in home.asked()] == sorted(BULBS)  # told once: again would cut the fade short
-    assert home.asked(LAMP)[0]["transition"] >= 20
+    assert home.asked(CEILING)[0]["transition"] >= 20  # the first time today
     home.house.set(DESK, "off")
     home.pass_time(minutes=1, steps=2)
     assert all(home.lit().values())  # only just left
@@ -195,9 +198,8 @@ def test_what_a_person_does_stands(home):
     n = len(home.asked())
     home.house.dim(LAMP, 30)
     home.pass_time(steps=6)
-    assert home.lit()[LAMP] == pytest.approx(30, abs=3)
-    assert len(home.asked(LAMP)) <= len([a for a in home.asked()[:n] if a["entity_id"] == LAMP]) + 2
-    assert {a["entity_id"] for a in home.asked()[n:]} == {LAMP}  # and it's nobody else's business
+    assert home.lit()[LAMP] == 30
+    assert home.asked()[n:] == []  # it's there already, and it's nobody else's business
     log = [x for x in home.web.get("/api/luxie/studio/logs").json()["causal_logs"] if x["role"] == "lamp" and x["from_bri"]]
     assert [(x["actor"], x["from_bri"], x["to_bri"]) for x in log] == [("Alex", 100, 30)]  # once, and by name
 
@@ -230,6 +232,7 @@ def test_a_light_can_be_turned_right_up_at_night(start):
 
 
 def test_changing_a_lamp_again_starts_from_where_it_was(home):
+    home.web.post("/api/house/model", json={"patch": {"rooms": {"studio": {"by_hand": "fade"}}}})
     home.house.set(DESK, "on")
     home.pass_time(steps=3)
     home.house.dim(LAMP, 20)

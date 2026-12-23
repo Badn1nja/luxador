@@ -93,7 +93,12 @@ class PresenceConfig(BaseModel):
     """Room > Zone presence and signal mappings."""
 
     sensors: list[str] = Field(default_factory=list)
+    keep: list[str] = Field(default_factory=list)   # these keep a room in use, but never start it
+    doors: list[str] = Field(default_factory=list)  # seen with these shut: still in there until one opens
     clear_delay_seconds: int = 180
+    asleep_delay_seconds: int | None = None         # a longer delay while the room is asleep
+    long_after_minutes: int = 10                    # this long in the room is a long stay...
+    long_delay_seconds: int | None = None           # ...and it then takes this long to count as empty
     zones: dict[str, ZoneConfig] = Field(default_factory=dict)
     signals: list[SignalSpec] = Field(default_factory=list)  # room-level signals (not tied to a zone)
 
@@ -108,7 +113,8 @@ class RoomConfig(BaseModel):
     lux_peak_sensor: str | None = None  # optional "24h max" sensor; None = worked out from history
     media_sensor: str | None = None  # the first of media_sensors (kept for older readers)
     media_sensors: list[str] = Field(default_factory=list)
-    bedtime_entity: str | None = "input_boolean.bedtime_mode"
+    media_kinds: dict[str, Literal["tv", "music"]] = Field(default_factory=dict)  # which are for watching, which for listening
+    bedtime_entity: str | None = None  # on = the room is asleep
     standard: dict[str, Any] = Field(default_factory=dict)  # `standard:` block: engine + per-light settings
     bulb_lux_gain: dict[str, float] = Field(default_factory=dict)
     punch_half_life_minutes: float = 45.0
@@ -120,20 +126,36 @@ class RoomConfig(BaseModel):
         """The spot this light belongs to, or "" for the room in general."""
         return next((name for name, z in self.presence.zones.items() if light in z.lights), "")
 
+    def players(self, kind: str) -> list[str]:
+        """The media players of one kind. One that hasn't been sorted yet counts as a TV."""
+        return [e for e in self.media_sensors if self.media_kinds.get(e, "tv") == kind]
+
 
 class PunchState(BaseModel):
-    """What someone did to a light by hand: a difference that wears off, a level that's held, or off. The last two are
-    until the room empties."""
+    """What someone did to a light by hand. Only what they changed is held: off, on, a level or a colour, and Lantern
+    keeps doing the rest. A room can also be set to let a new level wear off: then it's a difference (`delta_pct`)."""
 
     role: str
-    delta_pct: float
+    delta_pct: float = 0.0
     pushed_at: datetime
     half_life_minutes: float = 45.0
     off: bool = False
+    on: bool = False  # just switched on: Lantern picks the level, for the time of day
     level: float | None = None  # held at exactly this
     kelvin: int | None = None
+    rgb: tuple[int, int, int] | None = None
+    until: datetime | None = None  # back to automatic then, if the room hasn't emptied before
     seen: bool = False  # someone has been in since
     actor: str = "user"
+
+    @property
+    def held(self) -> bool:
+        """Whether the light is on or off is up to this, not to who's in or how dark it is."""
+        return self.off or self.on or self.level is not None
+
+    @property
+    def coloured(self) -> bool:
+        return bool(self.kelvin or self.rgb)
 
 
 class BrightnessBreakdown(BaseModel):
@@ -165,6 +187,8 @@ class RoleEvaluation(BaseModel):
     zone: str | None = None
     transition_s: int | None = None
     by_person: bool = False  # Lantern sends it, but someone chose it
+    own_level: bool = False  # Lantern sets the colour, and leaves the brightness as it is
+    separate: bool = False   # one thing at a time, for bulbs that can't change both at once
 
 
 class RoomInputs(BaseModel):
@@ -173,7 +197,10 @@ class RoomInputs(BaseModel):
     occupied: bool = True
     ambient_lux: float = 120.0
     media_state: str = "off"
+    playing: list[str] = Field(default_factory=list)  # "tv", "music"
     bedtime: bool = False
+    visit_minutes: float = 1440.0  # since someone came in
+    came_in_dark: bool = True      # it was dark when they did, and has been since
     zones: dict[str, bool] = Field(default_factory=dict)
     entity_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
     idle_minutes: float = 0.0
@@ -183,6 +210,7 @@ class RoomInputs(BaseModel):
     lux_source: str = "sensor"
     warnings: list[str] = Field(default_factory=list)
     sun_elev: float | None = None
+    sun_share: float | None = None  # 0 at night, 1 when the sun is at its highest today
     darkness: float | None = None  # smoothed darkness from the runtime (Standard §4 stage 2)
 
 

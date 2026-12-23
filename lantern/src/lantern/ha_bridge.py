@@ -19,6 +19,13 @@ logger = logging.getLogger("lantern.ha_bridge")
 
 RECONNECT_SECONDS = 10
 RETRY_SECONDS = 15  # before a light command that failed is tried again
+LEVEL_KEYS = {"brightness", "brightness_pct", "brightness_step", "brightness_step_pct", "white", "profile", "effect"}
+LATE_SECONDS = 5.0  # a bulb may report where a fade was this long ago (or, for a slow fade, a quarter of its length)
+ECHO_SECONDS = 2.0  # after someone changes a light, a bulb may still report where our own fade had got to
+_clock = time.monotonic
+SECOND_AFTER = 0.3  # between a brightness that's there and the colour that follows it
+COLOUR_KEYS = {"color_temp", "color_temp_kelvin", "kelvin", "rgb_color", "rgbw_color", "rgbww_color", "hs_color", "xy_color",
+               "color_name", "profile", "effect"}
 
 
 class HABridge:
@@ -29,7 +36,7 @@ class HABridge:
         ha_url: str = "",
         ha_token: str = "",
         dry_run: bool = True,
-        on_external_light_change: Callable[[str, int, int, str, str, str], None] | None = None,
+        on_external_light_change: Callable[..., None] | None = None,
         on_state_change: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         # Auto-detect Supervisor inside Home Assistant Apps (Add-ons)
@@ -59,9 +66,13 @@ class HABridge:
         self.own_user_id: str | None = None
         self._recent_cmd: dict[str, tuple[float, int]] = {}  # entity -> (monotonic time, brightness %)
         # A bulb can report its progress all the way through a slow fade: entity -> (fade end, from %, to %)
-        self._fades: dict[str, tuple[float, int, int]] = {}
+        self._fades: dict[str, tuple[float, float, int, int, float]] = {}  # entity -> began, length, from, to, over by
+        self._theirs: dict[str, tuple[float, int]] = {}  # entity -> when someone last set it, and to what
         self._set_by: dict[str, str] = {}  # entity -> who last set its level (see classify_context, or 'lantern')
         self._for_someone: set[str] = set()  # lights whose level someone chose, on Lantern's own page
+        self._calls: dict[str, set[str]] = {}  # context id -> what a light was told: "level", "colour", or nothing but on
+        self._last_on: dict[str, int] = {}     # entity -> the level it was last on at: what it comes back to
+        self._second: dict[str, asyncio.Task] = {}  # entity -> the colour that follows once the brightness is there
         self._on_state_change = on_state_change
         self.time_zone: str | None = None
         self.latitude: float | None = None
@@ -85,6 +96,8 @@ class HABridge:
 
     async def close(self) -> None:
         self._stop = True
+        for t in list(self._second.values()):
+            t.cancel()
         if self._http:
             await self._http.aclose()
 
@@ -172,11 +185,14 @@ class HABridge:
             return ctx["user_id"] == self.own_user_id  # a known person is never us, even at a matching level
         if is_adaptive_lighting(ctx):
             return False
-        fade = self._fades.get(entity_id)
-        if fade and time.monotonic() < fade[0] and min(fade[1:]) - 2 <= new_bri <= max(fade[1:]) + 2:
-            return True  # on its way between where our fade started and where it's going
+        if fade := self._fades.get(entity_id):
+            began, length, start, end, over = fade
+            late = _clock() - began - max(LATE_SECONDS, length / 4)
+            behind = start + (end - start) * min(1.0, max(0.0, late / length if length else float(late > 0)))
+            if _clock() < over and late < length and min(behind, end) - 2 <= new_bri <= max(behind, end) + 2:
+                return True  # somewhere between where our fade was a moment ago and where it's going
         recent = self._recent_cmd.get(entity_id)
-        if recent and time.monotonic() - recent[0] < 15.0 and abs(recent[1] - new_bri) <= 2:
+        if recent and _clock() - recent[0] < 15.0 and abs(recent[1] - new_bri) <= 2:
             return True
         return False
 
@@ -208,7 +224,7 @@ class HABridge:
         if not old or old.get("state") == "unavailable":
             return
         now = datetime.now(timezone.utc).isoformat()
-        self.states[entity_id] = {**old, "state": "unavailable", "last_changed": now, "last_updated": now}
+        self.states[entity_id] = {**old, "state": "unavailable", "last_changed": now, "last_updated": now, "gone": True}
         self._capture(entity_id, self.states[entity_id])
 
     async def run_ws_loop(self) -> None:
@@ -228,6 +244,8 @@ class HABridge:
                     # Listen first, then ask how everything is: the other way round, what changes in between is lost.
                     await ws.send(json.dumps({"id": 1, "type": "auth/current_user"}))
                     await ws.send(json.dumps({"id": 2, "type": "subscribe_events", "event_type": "state_changed"}))
+                    # What a light was asked for, not just what it did. Refused without admin rights: then it's a good guess.
+                    await ws.send(json.dumps({"id": 4, "type": "subscribe_events", "event_type": "call_service"}))
                     early = []
                     while not early or early[-1].get("id") != 2:
                         early.append(json.loads(await ws.recv()))
@@ -245,6 +263,10 @@ class HABridge:
                         elif msg.get("id") == 1 and msg.get("type") == "result":
                             self.own_user_id = (msg.get("result") or {}).get("id")
                             logger.info("Lantern acts as Home Assistant user %s", self.own_user_id)
+                        elif msg.get("type") == "event" and msg.get("id") == 4:
+                            self._heard_call(msg.get("event") or {})
+                        elif msg.get("id") == 4 and msg.get("type") == "result" and not msg.get("success"):
+                            logger.info("Can't see what lights are asked for, so a switch-on is told from a new level by the level itself")
                         elif msg.get("type") == "event":
                             data = msg.get("event", {}).get("data", {})
                             if not (catching_up and self._known(data)):
@@ -261,6 +283,43 @@ class HABridge:
             return bool(new and have) and (datetime.fromisoformat(new["last_updated"]) <= datetime.fromisoformat(have["last_updated"]))
         except (KeyError, TypeError, ValueError):
             return False
+
+    def _heard_call(self, event: dict[str, Any]) -> None:
+        """Remember what a light was asked for: a scene or a slider says how bright, a plain switch doesn't."""
+        data, ctx = event.get("data") or {}, (event.get("context") or {}).get("id")
+        if data.get("domain") != "light" or data.get("service") not in ("turn_on", "toggle") or not ctx:
+            return
+        given = {k for k, v in (data.get("service_data") or {}).items() if v is not None}
+        asked = self._calls.setdefault(ctx, set())  # a group passes it on to its bulbs, with the same id
+        asked |= {what for what, keys in (("level", LEVEL_KEYS), ("colour", COLOUR_KEYS)) if given & keys}
+        while len(self._calls) > 200:
+            self._calls.pop(next(iter(self._calls)))
+
+    def _what_changed(self, entity_id: str, old: dict[str, Any] | None, new: dict[str, Any], old_bri: int, new_bri: int,
+                      kind: str, asked: set[str] | None) -> tuple[bool, dict[str, Any] | None]:
+        """(did they choose this level?, the colour they chose or None)"""
+        came_on = old_bri == 0 < new_bri
+        if not came_on:
+            level = True
+        elif asked is not None:
+            level = "level" in asked
+        else:  # no way to know but by the level: a light that's just switched on comes back as it was, or at full
+            level = kind == "user" and min(abs(new_bri - 100), abs(new_bri - self._last_on.get(entity_id, 100))) > 2
+        was, now = _colour(old), _colour(new)
+        if not now or not new_bri:
+            return level, None
+        if asked is not None:
+            chose = "colour" in asked and (came_on or was != now)
+        elif came_on or not was:
+            chose = False
+        elif kind == "user":
+            chose = _colour_far(was, now, 100)
+        else:  # a remote, or the bulb rounding what we sent it, or still fading: only a clear step away from ours counts
+            _, sent = self._last_sent.get(entity_id) or (None, {})
+            ours = _colour({"state": "on", "attributes": sent})
+            fading = _clock() < self._fading_until.get(entity_id, 0.0) + LATE_SECONDS
+            chose = bool(ours) and not fading and not _colour_far(was, ours, 150) and _colour_far(was, now, 250)
+        return level, now if chose else None
 
     def _handle_state_event(self, data: dict[str, Any]) -> None:
         entity_id = data.get("entity_id")
@@ -280,6 +339,14 @@ class HABridge:
         new_bri = _extract_bri_pct(new_state)
         old_bri = _extract_bri_pct(old_state) if old_state else new_bri
         own = self.is_own_change(entity_id, ctx, new_bri)
+        if own and new_bri == 0 < old_bri and self._fades.get(entity_id, (0, 0, 0, 0, 0))[3] > 0 and ctx.get("user_id") != self.own_user_id:
+            own = False  # off, on its way up: that's the switch on the wall
+        if not own and new_bri != old_bri:  # whatever we were doing with this light is over
+            over = _clock() + ECHO_SECONDS
+            if fade := self._fades.get(entity_id):
+                self._fades[entity_id] = (*fade[:4], min(fade[4], over))
+            if recent := self._recent_cmd.get(entity_id):
+                self._recent_cmd[entity_id] = (min(recent[0], over - 15.0), recent[1])
         kind, actor = classify_context(ctx)
         # A bulb dropping off the network or coming back isn't anyone's decision
         dropout = any((s or {}).get("state") in ("unavailable", "unknown") for s in (old_state, new_state))
@@ -289,12 +356,33 @@ class HABridge:
         elif abs(new_bri - old_bri) > 2 or (new_bri == 0) != (old_bri == 0):
             # Smaller moves are the bulb rounding its own report: the level still belongs to whoever set it
             self._set_by[entity_id] = kind if not own else "user" if entity_id in self._for_someone else "lantern"
+        theirs = self._theirs.get(entity_id)
+        if own and theirs and _clock() - theirs[0] < ECHO_SECONDS and abs(new_bri - theirs[1]) > 2:
+            self.forget([entity_id])  # what we'd just asked for got there after what they did: put theirs back
         by = self._set_by.get(entity_id)
         self._capture(entity_id, {**new_state, "_by": by} if by else new_state)
 
-        if own or dropout or new_bri == old_bri or not self._on_external_light_change:
+        if not (own or dropout) and self._on_external_light_change:
+            level, colour = self._what_changed(entity_id, old_state, new_state, old_bri, new_bri, kind, self._calls.get(ctx.get("id", "")))
+            if new_bri != old_bri or colour:
+                self._on_external_light_change(entity_id, old_bri, new_bri, kind, actor, ctx.get("id", ""), level=level, colour=colour)
+        if new_bri and not dropout:
+            self._last_on[entity_id] = new_bri
+
+    def is_there(self, entity_id: str, level: int, colour: dict[str, Any] | None = None) -> None:
+        """Someone put it there, and there it may stay: nothing to send until it should be somewhere else."""
+        _, was = self._last_sent.get(entity_id) or (None, {})
+        self._theirs[entity_id] = (_clock(), level)
+        self._stop_second(entity_id)
+        self._fading_until.pop(entity_id, None)
+        if level <= 0:
+            self._last_sent[entity_id] = ("turn_off", {"entity_id": entity_id})
             return
-        self._on_external_light_change(entity_id, old_bri, new_bri, kind, actor, ctx.get("id", ""))
+        payload = {**{k: v for k, v in was.items() if not (colour and k in ("color_temp_kelvin", "rgb_color"))}, **(colour or {}),
+                   "entity_id": entity_id}
+        if "brightness_pct" in was or (self.states.get(entity_id) or {}).get("attributes", {}).get("brightness") is not None:
+            payload["brightness_pct"] = level
+        self._last_sent[entity_id] = ("turn_on", payload)
 
     def _capture(self, entity_id: str, state: dict[str, Any]) -> None:
         if not self._on_state_change:
@@ -306,15 +394,22 @@ class HABridge:
 
     async def apply_role(self, eval_role: RoleEvaluation, transition_seconds: int = 3) -> list[dict[str, Any]]:
         """Dispatch capability-safe light service calls (or dry-run log payloads)."""
+        commands, calls = self.plan_role(eval_role, transition_seconds)
+        await asyncio.gather(*calls)  # together, or a room comes on one lamp at a time
+        return commands
+
+    def plan_role(self, eval_role: RoleEvaluation, transition_seconds: int = 3) -> tuple[list[dict[str, Any]], list[Any]]:
+        """What to say, and the calls that say it, still to be awaited. Worked out in the same breath as the evaluation:
+        with anything in between, someone's change could come in and be overruled by what was decided just before it."""
         commands: list[dict[str, Any]] = []
-        calls = []
+        calls: list[Any] = []
         if eval_role.hands_off:
-            return commands  # Standard §5: disabled / ignored lights are never sent anything
+            return commands, calls  # Standard §5: disabled / ignored lights are never sent anything
         if eval_role.transition_s is not None:
             transition_seconds = eval_role.transition_s
         for entity_id in eval_role.entities:
-            if entity_id in eval_role.offline_entities:
-                continue
+            if entity_id in eval_role.offline_entities or (self.connected and entity_id not in self.states):
+                continue  # out of reach, or Home Assistant doesn't have it any more
             (self._for_someone.add if eval_role.by_person else self._for_someone.discard)(entity_id)
 
             st = self.states.get(entity_id, {})
@@ -331,11 +426,12 @@ class HABridge:
                 payload = {"entity_id": entity_id}
                 # Only attach brightness/color if the entity supports more than pure on/off
                 if supported and supported != {"onoff"}:
-                    payload["brightness_pct"] = eval_role.brightness_pct
+                    if not eval_role.own_level:
+                        payload["brightness_pct"] = eval_role.brightness_pct
                     payload["transition"] = transition_seconds
                     if eval_role.color.mode == "kelvin" and eval_role.color.kelvin:
                         if "color_temp" in supported:
-                            payload["color_temp_kelvin"] = eval_role.color.kelvin
+                            payload["color_temp_kelvin"] = _within(eval_role.color.kelvin, attrs)
                         elif "rgb" in supported or "xy" in supported:
                             if eval_role.color.rgb:
                                 payload["rgb_color"] = list(eval_role.color.rgb)
@@ -343,7 +439,7 @@ class HABridge:
                         if "rgb" in supported or "xy" in supported or "hs" in supported:
                             payload["rgb_color"] = list(eval_role.color.rgb)
                         elif "color_temp" in supported:
-                            payload["color_temp_kelvin"] = 2200
+                            payload["color_temp_kelvin"] = _within(2200, attrs)
 
             if service == "turn_off" and st.get("state") == "off":
                 self._last_sent.setdefault(entity_id, (service, payload))  # off already: nothing to say
@@ -356,20 +452,19 @@ class HABridge:
                 continue
             self._last_sent[entity_id] = (service, payload)
             if not self.dry_run and self.configured:
-                self._fading_until[entity_id] = time.monotonic() + float(payload.get("transition", 0))
-                sent_bri = int(payload.get("brightness_pct", 100)) if service == "turn_on" else 0
-                self._recent_cmd[entity_id] = (time.monotonic(), sent_bri)
-                self._fades[entity_id] = (time.monotonic() + float(payload.get("transition", 0)) + 15.0,
-                                          _extract_bri_pct(st), sent_bri)
-                calls.append(self._command(entity_id, service, payload))
+                self._fading_until[entity_id] = _clock() + float(payload.get("transition", 0))
+                sent_bri = 0 if service == "turn_off" else int(payload["brightness_pct"]) if "brightness_pct" in payload \
+                    else _extract_bri_pct(st) or self._last_on.get(entity_id, 100)
+                self._recent_cmd[entity_id] = (_clock(), sent_bri)
+                self._fades[entity_id] = (_clock(), float(payload.get("transition", 0)), _extract_bri_pct(st), sent_bri, float("inf"))
+                calls.append(self._command(entity_id, service, payload, eval_role.separate))
 
-        await asyncio.gather(*calls)  # together, or a room comes on one lamp at a time
-        return commands
+        return commands, calls
 
     def _worth_sending(self, entity_id: str, service: str, payload: dict[str, Any]) -> bool:
         """Only what someone could see. And a fade that's under way is left to finish, unless it's now going somewhere else:
         a new command would cut it short."""
-        now = time.monotonic()
+        now = _clock()
         if now < self._not_before.get(entity_id, 0.0):
             return False
         was_service, was = self._last_sent.get(entity_id) or (None, {})
@@ -385,16 +480,36 @@ class HABridge:
     def forget(self, entities: Iterable[str]) -> None:
         """Say it again, whatever was said before: someone just asked for it."""
         for e in entities:
+            self._stop_second(e)
             for kept in (self._last_sent, self._fading_until, self._not_before):
                 kept.pop(e, None)
 
-    async def _command(self, entity_id: str, service: str, payload: dict[str, Any]) -> None:
+    def _stop_second(self, entity_id: str) -> None:
+        if t := self._second.pop(entity_id, None):
+            t.cancel()
+
+    async def _command(self, entity_id: str, service: str, payload: dict[str, Any], separate: bool = False) -> None:
+        self._stop_second(entity_id)
+        if (self._last_sent.get(entity_id) or (None, None))[1] is not payload:
+            return  # someone changed this light in the meantime
+        colour = {k: payload[k] for k in ("color_temp_kelvin", "rgb_color") if k in payload}
+        if separate and colour and "brightness_pct" in payload:  # half the time for each
+            half = payload.get("transition", 0) / 2
+            payload = {**{k: v for k, v in payload.items() if k not in colour}, "transition": half}
+            self._second[entity_id] = asyncio.create_task(self._then(entity_id, half, {"entity_id": entity_id, "transition": half, **colour}))
         if await self.call("light", service, payload):
             self._not_before.pop(entity_id, None)
         else:  # it never got there, so it isn't done: try again shortly
             self._last_sent.pop(entity_id, None)
             self._recent_cmd.pop(entity_id, None)
-            self._not_before[entity_id] = time.monotonic() + RETRY_SECONDS
+            self._not_before[entity_id] = _clock() + RETRY_SECONDS
+            self._stop_second(entity_id)
+
+    async def _then(self, entity_id: str, wait: float, payload: dict[str, Any]) -> None:
+        await asyncio.sleep(wait + SECOND_AFTER)
+        self._second.pop(entity_id, None)
+        if (self.states.get(entity_id) or {}).get("state") == "on" and not await self.call("light", "turn_on", payload):
+            self._last_sent.pop(entity_id, None)
 
     async def write_logbook(self, name: str, message: str, entity_id: str | None = None) -> None:
         if self.dry_run or not self.configured:
@@ -413,6 +528,33 @@ class HABridge:
         except Exception as exc:
             logger.error("Service call %s.%s for %s failed: %s", domain, service, payload.get("entity_id"), exc or type(exc).__name__)
             return False
+
+
+def _within(kelvin: int, attrs: dict[str, Any]) -> int:
+    """As close as this bulb can get. One that's asked for more than it can do may do nothing at all."""
+    low, high = attrs.get("min_color_temp_kelvin") or 0, attrs.get("max_color_temp_kelvin") or 0
+    return max(low, min(high, kelvin)) if high > low else kelvin
+
+
+def _colour(state: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The colour a light is showing, the way you'd ask for it."""
+    attrs = (state or {}).get("attributes") or {}
+    if (state or {}).get("state") != "on":
+        return None
+    if attrs.get("rgb_color") and attrs.get("color_mode") in ("hs", "rgb", "xy", "rgbw", "rgbww"):
+        return {"rgb_color": list(attrs["rgb_color"])}
+    if attrs.get("color_temp_kelvin"):
+        return {"color_temp_kelvin": int(attrs["color_temp_kelvin"])}
+    return {"rgb_color": list(attrs["rgb_color"])} if attrs.get("rgb_color") else None
+
+
+def _colour_far(a: dict[str, Any], b: dict[str, Any], kelvin: int) -> bool:
+    x, y = a.get("color_temp_kelvin"), b.get("color_temp_kelvin")
+    if x and y:
+        return abs(x - y) >= kelvin
+    if x or y:
+        return True  # from white to a colour, or back
+    return max(abs(m - n) for m, n in zip(a["rgb_color"], b["rgb_color"])) >= 20
 
 
 def _colour_moved(a: dict[str, Any], b: dict[str, Any]) -> bool:

@@ -19,9 +19,9 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .datalab import RANGES, DataLab
-from .places import Controls, Mode, Places, Until, say_spot, split
+from .places import Controls, InUse, Mode, Places, Until, say_spot, split
 from .resolver import standard_darkness
-from .seasonal import sun_elevation
+from .seasonal import sun_elevation, sun_share
 from .standard import (
     SOFT_START_SECONDS,
     STANDARD_VERSION,
@@ -41,12 +41,12 @@ from .seasonal import SeasonalConfig, SeasonalModel, clean_overrides
 from .datalab import series as d_series
 from .ha_bridge import HABridge
 from .kept import Kept
-from .house import area_entities, classify, house_overview, lux_summary
+from .house import area_entities, classify, house_overview, lux_summary, media_kind, sensor_kind
 from .charts import Charts, parse_day
 from .echo import EchoStore
 from .intentions import DAYS as WEEKDAYS
 from .intentions import IntentionEngine, IntentionError
-from .models import PunchState, RoleEvaluation, RoomConfig, RoomInputs
+from .models import ColorOutput, PunchState, RoleEvaluation, RoomConfig, RoomInputs
 from .forecast import Forecast
 from .found import Found
 from .groups import bulbs_of, doubles
@@ -55,7 +55,7 @@ from .room_states import RoomStates, StateEdit, StateRef
 from .readings import Readings, combine_media, number
 from .remote import Remote
 from .structure import Structure, StructureError, propose_room
-from .presence import PresenceSnapshot, PresenceTracker
+from .presence import PresenceSnapshot, PresenceTracker, room_words
 from .resolver import evaluate_overlay_condition, resolve_room
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
@@ -147,6 +147,7 @@ class EngineRuntime:
         self.settings = _load_settings()
         self.echo = EchoStore(self.settings["db_path"])
         # The house structure lives in Echo. Old rooms/*.yaml + schemas.yaml are read once, then ignored.
+        self._by_itself = False  # a change to a room's setup that nobody asked for
         self.structure = Structure(self.echo, log=self._log_structure)
         migrated = self.structure.migrate(CONFIG_DIR, DEFAULT_CONFIG_DIR if DEFAULT_CONFIG_DIR.exists() else BASE_DIR / "config")
         for item in migrated:
@@ -183,6 +184,10 @@ class EngineRuntime:
         if chosen.get("option") == self.settings["dry_run"]:  # chosen on the page, and not changed in Home Assistant since
             self.bridge.dry_run = chosen["on"]
         self.controls = Controls(self)
+        self.in_use = InUse(self)
+        self.settled: dict[tuple[str, str], tuple[int, ColorOutput]] = {}  # lights that are set once: how they came on
+        self.visits: dict[str, dict[str, Any]] = {}  # room -> since when someone's in, and whether it was dark
+        self.asleep: dict[str, bool] = {}
         self.remote = Remote(self)  # lights someone set on the page
         self.datalab = DataLab(self.echo, self.rooms, self.settings, self.bridge)
         self.last_active_at: dict[str, datetime] = {}
@@ -262,39 +267,53 @@ class EngineRuntime:
         self.bridge.forget(self.lights())  # nothing "sent" in dry run ever got there
         logger.info("Dry run is %s", "on: the lights are left untouched" if on else "off: Lantern sets the lights")
 
+    def room_settings(self, room: str) -> RoomModel:
+        house = self.house_model()
+        return (house.rooms.get(room) if house else None) or RoomModel()
+
     def _handle_external_light_change(
-        self, entity_id: str, old_bri: int, new_bri: int, kind: str, actor: str, ctx_id: str = ""
+        self, entity_id: str, old_bri: int, new_bri: int, kind: str, actor: str, ctx_id: str = "",
+        level: bool = True, colour: dict[str, Any] | None = None,
     ) -> None:
-        """Something other than Flint changed one of our lights.
+        """Something other than Lantern changed one of our lights. `level`: they chose this level, it isn't just how the
+        light came on. `colour`: the colour they chose.
 
         Always recorded as a foreign write (-> 'Contested lights'). Only a *person* (HA user, or a physical
-        switch/remote, which HA can't tell apart from an integration) becomes a punch. Automations are never
-        learned from: that is another controller fighting us, and the fix is to turn it off, not to adapt.
-        In dry-run nothing we computed is on the bulbs, so nothing is learned either.
+        switch/remote, which HA can't tell apart from an integration) is learned from. An automation's change is
+        another controller fighting us, unless the room is told to keep those too: some remotes work that way.
+        In dry-run nothing we computed is on the bulbs, so nothing is kept either.
         """
         now = datetime.now()
         for rname, rcfg in self.rooms.items():
             for role, entities in rcfg.bulbs.items():
                 if entity_id not in entities:
                     continue
-                self.echo.record_foreign_write(entity_id, kind, actor, old_bri, new_bri, room=rname, context_id=ctx_id)
-                if kind in ("user", "integration"):
+                moved, rs = new_bri != old_bri, self.room_settings(rname)
+                if moved:
+                    self.echo.record_foreign_write(entity_id, kind, actor, old_bri, new_bri, room=rname, context_id=ctx_id)
+                if moved and level and kind in ("user", "integration"):  # how a light comes back on isn't what anyone likes
                     self._record_correction(rname, role, entity_id, kind, actor, old_bri, new_bri)
-                if self.evaluate_room(rname, now=now)["evaluation"]["roles"][role]["hands_off"]:
-                    self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, "Lantern leaves this light alone",
-                                                entity_id=entity_id, ts=now)
+                why = "Lantern leaves this light alone" if self.evaluate_room(rname, now=now)["evaluation"]["roles"][role]["hands_off"] \
+                    else "noticed; in dry run Lantern only watches" if self.bridge.dry_run \
+                    else "something else is driving this light too, so nothing is learned from it" \
+                    if kind == "adaptive_lighting" or (kind == "automation" and not rs.automations_hold) else None
+                if why:
+                    if moved:
+                        self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, why, entity_id=entity_id, ts=now)
                     continue
                 expected = self.last_applied_bri.get((rname, role), 0)
-                delta = float(new_bri - expected)
-                if kind in ("automation", "adaptive_lighting") or self.bridge.dry_run:
-                    why = ("noticed; in dry run Lantern only watches" if self.bridge.dry_run
-                           else "something else is driving this light too, so nothing is learned from it")
-                    self.echo.log_causal_event(rname, role, old_bri, new_bri, actor, why,
-                                                entity_id=entity_id, ts=now)
-                    continue
-                if abs(delta) >= 3 and (self.word(rname, role) == "on" or self.current_inputs(rname).occupied):
-                    # in an empty room it just stays as they left it
-                    self.by_hand(rname, role, new_bri, actor=actor, now=now)
+                level = level or (new_bri > 0 and rs.switched_on == "keep")
+                if moved and (not level or abs(new_bri - expected) >= 3 or (new_bri > 0) != (expected > 0)):
+                    self.by_hand(rname, role, new_bri, actor=actor, now=now, level=level, colour=colour)
+                elif colour:
+                    self.colour_by_hand(rname, role, colour, actor, now)
+                p = self.punches.get(rname, {}).get(role)
+                if new_bri <= 0 or level:
+                    self.bridge.is_there(entity_id, new_bri, colour if p and p.coloured else None)
+                else:  # it's on, however "off" was the last thing we said
+                    self.bridge.forget([entity_id])
+                self.ask_now(rname)  # someone is standing there
+                self.wake.set()
 
     def _record_correction(self, room: str, role: str, entity_id: str, kind: str, actor: str, old: int, new: int) -> None:
         """Keep a person's change with the situation it was made in. Recording only: nothing here moves a light."""
@@ -310,7 +329,7 @@ class EngineRuntime:
             logger.warning("could not record the change to %s: %s", entity_id, exc)
 
     def situation(self, room: str) -> dict[str, Any]:
-        """What the room looks like right now: stored with every correction and every intention."""
+        """What the room looks like right now: stored with every correction and every state."""
         inp = self.current_inputs(room)
         local = datetime.now(self.datalab.tz())
         state = self.live_state(room) or {}
@@ -318,7 +337,7 @@ class EngineRuntime:
             "local": local.strftime("%Y-%m-%dT%H:%M"), "weekday": local.weekday(),
             "lux": inp.ambient_lux if inp.lux_source == "sensor" else None, "sun_elev": inp.sun_elev,
             "darkness": inp.darkness, "occupied": inp.occupied, "zones": sorted(z for z, on in inp.zones.items() if on),
-            "media": inp.media_state, "bedtime": inp.bedtime, "state_id": state.get("id"),
+            "media": inp.media_state, "playing": inp.playing, "bedtime": inp.bedtime, "state_id": state.get("id"),
             "state_name": state.get("name"), "intent": state.get("intent"), "dry_run": self.bridge.dry_run,
             "intention": (self.intentions.active(room) or {}).get("id"),
         }
@@ -334,7 +353,7 @@ class EngineRuntime:
             inp = self.current_inputs(room)
             seen = self.found.now(room) if any(i.auto for i in self.intentions.here(room)) else None
             return self.intentions.step(room, inp.occupied, inp.media_state, inp.entity_states, self.situation(room),
-                                        looks_like=(seen or {}).get("id"))
+                                        looks_like=(seen or {}).get("id"), playing=inp.playing)
         except Exception as exc:  # never let an intention stop the lights
             logger.warning("intention for %s failed: %s", room, exc)
             return False
@@ -381,6 +400,26 @@ class EngineRuntime:
                 "a group of lights that are here already, so it's left alone" if e in leave else "set by Lantern again"))
         self._start(self.look_back({all_[e][0] for e in changed & all_.keys()}), "groups")
 
+    def check_players(self) -> None:
+        """Every media player is for watching or for listening. Sorted once, when Home Assistant first says what it is."""
+        sorted_ = {}
+        for room, raw in self.structure.rooms_raw().items():
+            new = {e: media_kind(e, st) for e in raw["media_sensors"] if e not in (raw.get("media_kinds") or {})
+                   and (st := self.bridge.states.get(e)) and st.get("state") not in ("unavailable", "unknown")}
+            if new:
+                name = lambda e: (self.bridge.states[e].get("attributes") or {}).get("friendly_name") or e  # noqa: E731
+                self._by_itself = True
+                try:
+                    self.structure.update_room(room, media_kinds=new, what=", ".join(
+                        f"{name(e)} counts as {'music' if k == 'music' else 'a TV'}" for e, k in new.items()))
+                finally:
+                    self._by_itself = False
+                sorted_[room] = "music" in new.values()
+        if sorted_:
+            self.reload()
+        if any(sorted_.values()):  # the history has to be told apart too
+            self._start(self.look_back({r for r, music in sorted_.items() if music}), "players")
+
     def groups_here(self) -> dict[str, dict[str, Any]]:
         """For Setup, per room: the groups left alone, what they double, and the bulbs nothing else reaches."""
         states, all_ = self.bridge.states, self.lights()
@@ -413,7 +452,8 @@ class EngineRuntime:
             self.sim_overrides.setdefault(rname, RoomInputs(occupied=False, ambient_lux=0.0, zones={z: False for z in rcfg.presence.zones}))
 
     def _log_structure(self, room: str, what: str) -> None:
-        self.echo.log_causal_event(room, "(structure)", 0, 0, "you", what)
+        who = "flint" if self._by_itself else "you"
+        self.echo.log_causal_event(room, "(structure)", 0, 0, who, what)
 
     def _fold_zone_overrides(self) -> None:
         """Before v0.10, moving a light between zones was stored as a UI setting. Zone ownership now lives in the
@@ -504,6 +544,33 @@ class EngineRuntime:
         a = min(1.0, dt / 300.0)
         self.darkness_ema[room_name] = (prev[0] + (raw - prev[0]) * a, now)
 
+    def sun_share_at(self, now: datetime) -> float | None:
+        """How far along its way up the sun is, or None when we don't know where we are."""
+        model = self.seasonal_model()
+        if not model.located:
+            return None
+        local = now.astimezone(self.datalab.tz()) if now.tzinfo else now.replace(tzinfo=self.datalab.tz())
+        return sun_share(model.lat, model.lon, local, model.tz_name)
+
+    def step_visit(self, room: str, here: RoomInputs, now: datetime) -> None:
+        """Since when someone's in, and whether they walked into the dark. Once it's been bright, that's over."""
+        dark = (here.darkness or 0) > 0
+        if not here.occupied:
+            self.visits.pop(room, None)
+        elif room not in self.visits:
+            self.visits[room] = {"since": now, "dark": dark}
+        else:
+            self.visits[room]["dark"] &= dark
+
+    def step_asleep(self, room: str, asleep: bool) -> bool:
+        """Going to sleep, or waking up, is newer than anything set by hand before it. True if it just changed."""
+        was, self.asleep[room] = self.asleep.get(room), asleep
+        if was is None or was == asleep:
+            return False
+        self.punches.pop(room, None)
+        self.echo.log_causal_event(room, "(area)", 0, 0, "flint", "The room is asleep" if asleep else "The room is awake again")
+        return True
+
     def seasonal_locks(self) -> list[str]:
         m = self.echo.load_model("_house", "seasonal_locks")
         return json.loads(m[1]) if m else []
@@ -544,11 +611,11 @@ class EngineRuntime:
             self._current_inputs(room_name)
         return self._live_state_cache.get(room_name)
 
-    def _compute_live_state(self, room_name: str, occupied: bool, media: str, zones: dict[str, bool]) -> dict[str, Any] | None:
+    def _compute_live_state(self, room_name: str, occupied: bool, playing: list[str], zones: dict[str, bool]) -> dict[str, Any] | None:
         last = self.last_active_at.get(room_name)
         since = (datetime.now() - last).total_seconds() / 60.0 if last else None
         try:
-            st = self.datalab.live_state(room_name, occupied, media in ("playing", "buffering"), zones, since)
+            st = self.datalab.live_state(room_name, occupied, playing, zones, since)
         except Exception as exc:  # a broken learned model must never stop the lights
             logger.warning("live state failed for %s: %s", room_name, exc)
             st = None
@@ -563,7 +630,7 @@ class EngineRuntime:
         """Advance the ROOM > PRESENCE > ZONE tracker; persist signal changes/episodes only from live data."""
         rcfg = self.rooms[room_name]
         if self.live:
-            upd = self.presence.update(rcfg, self.bridge.states, now)
+            upd = self.presence.update(rcfg, self.bridge.states, now, asleep=self.is_asleep(rcfg))
         else:
             sim = self.sim_overrides.get(room_name, RoomInputs())
             sim_states = dict(sim.entity_states)
@@ -581,11 +648,16 @@ class EngineRuntime:
         self.presence_snap[room_name] = upd.snapshot
         return upd.snapshot
 
+    def is_asleep(self, rcfg: RoomConfig) -> bool:
+        return bool(rcfg.bedtime_entity) and (self.bridge.states.get(rcfg.bedtime_entity) or {}).get("state") == "on"
+
     def current_inputs(self, room_name: str, smoothed: bool = True) -> RoomInputs:
-        inp = self._current_inputs(room_name)
+        inp, now = self._current_inputs(room_name), datetime.now()
         ema = self.darkness_ema.get(room_name) if smoothed else None
-        return inp.model_copy(update={"sun_elev": self.sun_now(datetime.now()),
-                                      "darkness": round(ema[0], 4) if ema else None})
+        visit = self.visits.get(room_name)
+        return inp.model_copy(update={"sun_elev": self.sun_now(now), "sun_share": self.sun_share_at(now),
+                                      "darkness": round(ema[0], 4) if ema else None,
+                                      **({"visit_minutes": (now - visit["since"]).total_seconds() / 60, "came_in_dark": visit["dark"]} if visit else {})})
 
     def _current_inputs(self, room_name: str) -> RoomInputs:
         rcfg = self.rooms[room_name]
@@ -597,7 +669,7 @@ class EngineRuntime:
         if not self.live:
             sim = self.sim_overrides.get(room_name, RoomInputs())
             zmap = {**zones, **sim.zones}
-            st = self._compute_live_state(room_name, sim.occupied, sim.media_state, zmap)
+            st = self._compute_live_state(room_name, sim.occupied, sim.playing or (["tv"] if sim.media_state in ("playing", "buffering") else []), zmap)
             return sim.model_copy(update={
                 "zones": zmap,
                 "signature": snap.signature,
@@ -618,15 +690,17 @@ class EngineRuntime:
                 name = (st.get("attributes") or {}).get("friendly_name") or rcfg.lux_sensor
                 warnings.append(f"{name} isn't reporting, so darkness comes from the sun for now")
         media = combine_media(states, rcfg.media_sensors)
-        bedtime = bool(rcfg.bedtime_entity) and states.get(rcfg.bedtime_entity or "", {}).get("state") == "on"
+        playing = [k for k in ("tv", "music") if combine_media(states, rcfg.players(k)) in ("playing", "buffering")]
+        bedtime = self.is_asleep(rcfg)
         unavailable = [s.key for s in snap.signals if not s.available]
         if unavailable:
             warnings.append(f"Not reporting: {', '.join(k.replace('.', ' ').replace('_', ' ') for k in unavailable)}")
-        st = self._compute_live_state(room_name, snap.occupied, media, zones)
+        st = self._compute_live_state(room_name, snap.occupied, playing, zones)
         return RoomInputs(
             occupied=snap.occupied,
             ambient_lux=lux,
             media_state=media,
+            playing=playing,
             bedtime=bedtime,
             zones=zones,
             entity_states=states,
@@ -678,6 +752,7 @@ class EngineRuntime:
             pins=self.current_pins(room_name),
             intention=self.intentions.active(room_name),
             said=self.places.for_lights(room_name),
+            settled={light: s for (r, light), s in self.settled.items() if r == room_name},
         )
         return {
             "evaluation": ev.model_dump(mode="json"),
@@ -712,28 +787,60 @@ class EngineRuntime:
             "schemas": self.schemas,
         }
 
-    def by_hand(self, room_name: str, role: str, to_pct: float, actor: str = "ui_test", now: datetime | None = None) -> dict[str, Any]:
-        """Someone set a light. It goes to exactly that and slowly drifts back; off stays off until the room empties."""
+    def _hold(self, room: str, role: str, actor: str, now: datetime) -> PunchState:
+        """An empty one, that lasts as long as this room is set to."""
+        rs = self.room_settings(room)
+        return PunchState(role=role, pushed_at=now, actor=actor, seen=self.current_inputs(room).occupied,
+                          until=now + timedelta(minutes=rs.by_hand_min) if rs.by_hand == "time" else None)
+
+    def _how_long(self, p: PunchState | None) -> str:
+        return "back to automatic" if not p else "it wears off over time" if p.delta_pct else f"it stays that way until {p.until:%H:%M}" if p.until \
+            else "it stays that way until the room empties" if p.seen else "it stays that way until someone has been in and left"
+
+    def by_hand(self, room_name: str, role: str, to_pct: float, actor: str = "ui_test", now: datetime | None = None,
+                level: bool = True, colour: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Someone switched or set a light. What they chose is kept (see `_hold`), and Lantern minds the rest: without a
+        `level` of their own it gets the one for this time of day. Back to about where it would be anyway is automatic."""
         now = now or datetime.now()
-        level = lambda: next((r["brightness_pct"] for n, r in self.evaluate_room(room_name, now=now)["evaluation"]["roles"].items() if n == role), 0)  # noqa: E731
-        punches = self.punches.setdefault(room_name, {})
-        before = level()
-        punches.pop(role, None)
-        plain, to = level(), max(0.0, min(100.0, to_pct))  # `plain`: what it would be if nobody had touched it
-        if to <= 0 and plain > 0:
-            punches[role] = PunchState(role=role, delta_pct=0.0, pushed_at=now, actor=actor, off=True)
+        wants = lambda: next((r["brightness_pct"] for n, r in self.evaluate_room(room_name, now=now)["evaluation"]["roles"].items() if n == role), 0)  # noqa: E731
+        mine = self.punches.setdefault(room_name, {})
+        before, old = wants(), mine.pop(role, None)
+        self.settled.pop((room_name, role), None)
+        plain, to = wants(), max(0.0, min(100.0, to_pct))  # `plain`: what it would be if nobody had touched it
+        p = self._hold(room_name, role, actor, now)
+        if to > 0 and (colour or (old and before > 0)):  # a new level doesn't undo the colour they chose
+            p.kelvin, p.rgb = (colour.get("color_temp_kelvin"), colour.get("rgb_color")) if colour else (old.kelvin, old.rgb)
+        if to <= 0:
+            p.off = plain > 0
+        elif not level:
+            p.on = plain <= 0
+        elif abs(to - plain) >= 3 and p.seen and self.room_settings(room_name).by_hand == "fade":
+            p.delta_pct, p.half_life_minutes = to - plain, self.rooms[room_name].punch_half_life_minutes
         elif abs(to - plain) >= 3:
-            punches[role] = PunchState(role=role, delta_pct=to - plain, pushed_at=now, actor=actor,
-                                       half_life_minutes=self.rooms[room_name].punch_half_life_minutes)
+            p.level = to
+        if p.held or p.delta_pct or p.coloured:
+            mine[role] = p
         after = self.evaluate_room(room_name, now=now)["evaluation"]["roles"].get(role)
         if after:
             self.last_applied_bri[(room_name, role)] = after["brightness_pct"]  # said once here, not again as Lantern's doing
         self.echo.log_causal_event(
-            room=room_name, role=role, from_bri=before, to_bri=round(to), actor=actor, ts=now,
-            reason="switched off by hand; it stays off until the room empties" if to <= 0 else "changed by hand; it wears off over time",
+            room=room_name, role=role, from_bri=before, to_bri=round(to) if level or not after else after["brightness_pct"], actor=actor, ts=now,
+            reason=("switched off by hand" if to <= 0 else "changed by hand" if level else "switched on by hand") + f"; {self._how_long(mine.get(role))}",
             breakdown=after["breakdown"] if after else {},
         )
         return {"before": before, "after": after["brightness_pct"] if after else round(to)}
+
+    def colour_by_hand(self, room: str, role: str, colour: dict[str, Any], actor: str, now: datetime) -> None:
+        """Only the colour is theirs. The brightness stays Lantern's, or whatever they set it to before."""
+        if self.evaluate_room(room, now=now)["evaluation"]["roles"][role]["color"]["mode"] == "keep":
+            return  # Lantern never sets this one's colour anyway
+        mine = self.punches.setdefault(room, {})
+        new = self._hold(room, role, actor, now)
+        mine[role] = (mine.get(role) or new).model_copy(update={
+            "kelvin": colour.get("color_temp_kelvin"), "rgb": tuple(colour["rgb_color"]) if colour.get("rgb_color") else None,
+            "actor": actor, "until": new.until, "seen": new.seen, "pushed_at": now})
+        level = self.last_applied_bri.get((room, role), 0)
+        self.echo.log_causal_event(room, role, level, level, actor, f"its colour was changed by hand; {self._how_long(mine[role])}", ts=now)
 
     def _look_again(self, room: str) -> None:
         """A room's history was redone: work out everything that comes from it, before anyone needs it."""
@@ -770,18 +877,21 @@ class EngineRuntime:
             return  # out of touch isn't the same as nobody in: leave everything exactly as it is
         if self.live:
             self.check_groups()
+            self.check_players()
             await self.controls.step()
         now = datetime.now()
         for rname in list(self.rooms):
             self.update_presence(rname, now)
             self.step_darkness(rname, now)
+            self.step_visit(rname, self.current_inputs(rname), now)
             here = self.current_inputs(rname)
+            turned = self.step_asleep(rname, here.bedtime)
             self.step_overlay_weights(rname, here, now)
             for spot, why in self.places.step(rname, here.occupied):
                 self.echo.log_causal_event(rname, "(spot)" if spot else "(area)", 0, 0, "flint",
                                            f"{say_spot(spot)}: automatic again, {why}".capitalize() if spot else f"Automatic again: {why}")
             self.remote.step(rname, here.occupied, now)
-            eased = self.step_intention(rname)
+            eased = self.step_intention(rname) or turned
             at_once = rname in self._at_once
             self._at_once.discard(rname)
             data = self.evaluate_room(rname, now=now)
@@ -803,6 +913,13 @@ class EngineRuntime:
                     continue
                 prev_bri = self.last_applied_bri.get((rname, role))
                 new_bri = r_dict["brightness_pct"]
+                if new_bri <= 0:
+                    self.settled.pop((rname, role), None)
+                elif (rname, role) not in self.settled:
+                    self.settled[(rname, role)] = (new_bri, ColorOutput.model_validate(r_dict["color"]))
+                if self.live and not any(self.bridge.states.get(e, {}).get("state", "unavailable") not in ("unavailable", "unknown") for e in r_dict["entities"]):
+                    self.last_applied_bri[(rname, role)] = new_bri
+                    continue  # nothing there to set, so nothing happened
                 # Log real moves only: on/off, or a change of 2 %+ (target_lux jitter would flood the audit log)
                 if prev_bri is not None and ((prev_bri == 0) != (new_bri == 0) or abs(new_bri - prev_bri) >= 2):
                     self.echo.log_causal_event(
@@ -823,10 +940,12 @@ class EngineRuntime:
                 if at_once:
                     rev_obj.transition_s = SOFT_START_SECONDS["fast"]
                 moves.append(rev_obj)
-            sent = await asyncio.gather(*(self.bridge.apply_role(m) for m in moves))
-            self.last_commands[rname] = [c for cmds in sent for c in cmds]
+            planned = [self.bridge.plan_role(m) for m in moves]
+            self.last_commands[rname] = [c for cmds, _ in planned for c in cmds]
+            await asyncio.gather(*(call for _, calls in planned for call in calls))
         if self.live:
             await self.controls.step()  # an area that let go by itself: the dropdown says so too
+            await self.in_use.step()
 
 
 runtime: EngineRuntime | None = None
@@ -888,6 +1007,7 @@ class HouseSwitchBody(BaseModel):
 
 
 class ControlBody(BaseModel):
+    what: Literal["switch", "in_use"] = "switch"
     spot: str | None = None
     on: bool
 
@@ -962,6 +1082,8 @@ def get_overview() -> dict[str, Any]:
             "room": rname,
             "friendly_name": st["room_config"]["friendly_name"],
             "occupied": inp["occupied"],
+            "asleep": inp["bedtime"],
+            "held_by": held if (snap := runtime.presence_snap.get(rname)) and (held := snap.held_by) in ("door", "keep") else None,
             "ambient_lux": inp["ambient_lux"],
             "light": Readings(runtime, rname).glance(),
             "media_state": inp["media_state"],
@@ -1095,7 +1217,10 @@ async def house_control(room_name: str, body: ControlBody) -> dict[str, Any]:
     if not runtime.bridge.connected:
         raise HTTPException(400, "Home Assistant not connected")
     try:
-        if body.on:
+        if body.what == "in_use":
+            await (runtime.in_use.add(room_name, runtime.rooms[room_name].friendly_name or room_name) if body.on else runtime.in_use.remove(room_name))
+            runtime.wake.set()
+        elif body.on:
             await runtime.controls.add(place, runtime.rooms[room_name].friendly_name or room_name)
         else:
             await runtime.controls.remove(place)
@@ -1709,8 +1834,15 @@ class RoomUpdate(BaseModel):
     lux_sensor: str | None = None
     lux_peak_sensor: str | None = None
     media_sensors: list[str] | None = None
+    media_kinds: dict[str, str] | None = None
     presence: list[str] | None = None
+    keep: list[str] | None = None
+    doors: list[str] | None = None
     clear_delay_seconds: int | None = None
+    asleep_delay_seconds: int | None = None  # below zero: the same as when awake
+    long_after_minutes: int | None = Field(None, ge=1, le=240)
+    long_delay_seconds: int | None = None    # below zero: no different
+    bedtime_entity: str | None = None
 
 
 class ZoneCreate(BaseModel):
@@ -1761,18 +1893,21 @@ async def house_structure() -> dict[str, Any]:
     assert runtime is not None
     return {"rooms": runtime.structure.rooms_raw(), "errors": runtime.structure_errors, "left_alone": runtime.groups_here(),
             "controls": {a: c["entity"] for a, c in runtime.controls.made.items()},
+            "in_use": {r: c["entity"] for r, c in runtime.in_use.made.items()},
             "migrated": runtime.echo.get_structure("meta").get("migrated", {}).get("items", [])}
 
 
 @app.get("/api/house/entities")
 async def house_entities() -> dict[str, Any]:
-    """Lights, presence sensors, lux sensors and media players Home Assistant has (for pickers)."""
+    """Everything in Home Assistant that a room can use, by kind (for pickers)."""
     assert runtime is not None
-    out: dict[str, list[dict[str, Any]]] = {"lights": [], "presence": [], "lux": [], "media": []}
+    out: dict[str, list[dict[str, Any]]] = {"lights": [], "presence": [], "lux": [], "media": [], "doors": [], "switches": [], "trackers": []}
+    names = {w for cfg in runtime.rooms.values() for w in room_words(cfg)}
+    own = {c["entity"] for c in runtime.in_use.made.values()}  # a room would keep itself in use
     used = {e: r for e, (r, _) in runtime.lights().items()}
     for eid, st in sorted(runtime.bridge.states.items()):
-        kind = classify(eid, st)
-        if kind:
+        kind = classify(eid, st) or sensor_kind(eid, st, names)
+        if kind and eid not in own:
             name = (st.get("attributes") or {}).get("friendly_name") or eid
             if kind == "lights" and (n := len(bulbs_of(eid, runtime.bridge.states))) > 1:
                 name += f" (group of {n})"
@@ -1805,7 +1940,10 @@ async def house_room_add(req: RoomCreate) -> dict[str, Any]:
 
 @app.patch("/api/house/rooms/{room_name}")
 async def house_room_update(room_name: str, req: RoomUpdate) -> dict[str, Any]:
-    return _structure_change(runtime.structure.update_room, room_name, **req.model_dump())
+    out = _structure_change(runtime.structure.update_room, room_name, **req.model_dump())
+    if req.media_kinds:  # the history has to be told apart the same way
+        runtime._start(runtime.look_back({room_name}), "players")
+    return out
 
 
 @app.delete("/api/house/rooms/{room_name}")
@@ -1816,6 +1954,7 @@ async def house_room_remove(room_name: str) -> dict[str, Any]:
     if runtime.bridge.connected:
         with suppress(Exception):  # the room is gone either way
             await runtime.controls.remove_all(room_name)
+            await runtime.in_use.remove(room_name)
     return out
 
 

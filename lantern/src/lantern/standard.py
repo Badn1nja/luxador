@@ -41,6 +41,9 @@ class CurveSettings(Strict):
     wind_down_min: int = Field(120, ge=0, le=300)  # minutes easing down to the night level before night_from
     wake_up_min: int = Field(45, ge=0, le=180)     # minutes easing back up after night_to
     colour_schema: str = "sun"
+    colour_by: Literal["clock", "sun"] = "clock"   # the same colours at the same hours, or as high as the sun is
+    warmest_k: int = Field(2200, ge=1500, le=4000)  # by the sun: when it's down
+    coolest_k: int = Field(5000, ge=2500, le=6500)  # ...and in the middle of the day
     darkness_source: Literal["ambient", "sun"] = "ambient"
 
     @model_validator(mode="after")
@@ -49,6 +52,8 @@ class CurveSettings(Strict):
             raise ValueError("bright_lux must be greater than dark_lux")
         if self.max_pct < self.min_pct:
             raise ValueError("max_pct must be at least min_pct")
+        if self.coolest_k < self.warmest_k:
+            raise ValueError("coolest_k must be at least warmest_k")
         _hhmm_ok(self.night_from)
         _hhmm_ok(self.night_to)
         return self
@@ -56,7 +61,11 @@ class CurveSettings(Strict):
 
 class LightSettings(Strict):
     enabled: bool = True
-    curve: Literal["natural", "brightness_only", "fixed", "switch"] = "natural"
+    curve: Literal["natural", "brightness_only", "colour_only", "fixed", "switch"] = "natural"
+    comes_on: Literal["dark", "arrival", "long", "state", "hand"] = "dark"  # when it comes on by itself
+    asleep: Literal["off", "dim", "only"] = "off"  # while the room is asleep. only = dim then, and off the rest of the day
+    once: bool = False      # set when it comes on, then left as it is
+    separate: bool = False  # brightness first, then colour
     fixed_pct: float = Field(80.0, ge=1, le=100)
     scale: float = Field(1.0, ge=0.25, le=2.0)
     offset_pct: float = Field(0.0, ge=-50, le=50)
@@ -95,6 +104,12 @@ class RoomModel(Strict):
     dark_lux: float | None = Field(None, ge=0.1, le=2000)  # this room's own points; None = the house curve's
     bright_lux: float | None = Field(None, ge=0.2, le=100000)
     rhythm: list[float] | None = None  # this room's own "brightest" for each hour, instead of one max_pct
+    by_hand: Literal["empty", "time", "fade"] = "empty"  # how long a change by hand lasts
+    by_hand_min: int = Field(120, ge=5, le=720)
+    switched_on: Literal["adapt", "keep"] = "adapt"  # just switched on: the level for the time of day, or as it came on
+    automations_hold: bool = False  # an automation's change is kept like one by hand
+    asleep_pct: float = Field(5.0, ge=1, le=100)
+    asleep_kelvin: int = Field(2200, ge=1500, le=6500)
 
     @field_validator("rhythm")
     @classmethod

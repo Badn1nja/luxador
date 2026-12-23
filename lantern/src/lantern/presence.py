@@ -12,13 +12,15 @@ and you name a recurring one once (see EchoStore.pattern_summary / set_pattern_l
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from .models import RoomConfig, SignalSpec
 
 ROOM_SCOPE = "room"
 _ACTIVE_WORDS = {"on", "home", "playing", "open", "true", "detected", "occupied"}
+DOOR_SETTLE = timedelta(seconds=90)  # someone seen this soon after a door moved may be on their way out
+SHUT_IN_MOST = timedelta(hours=6)    # behind a shut door without being seen at all, for this long: nobody's there after all
 
 
 @dataclass
@@ -59,6 +61,8 @@ class PresenceSnapshot:
     pending_signature: str | None
     idle_minutes: float
     recorded: bool = False
+    since: datetime | None = None  # when this visit began
+    held_by: str = ""  # what keeps it in use when no sensor sees anyone: "delay", "keep" or "door"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +70,8 @@ class PresenceSnapshot:
             "ts": self.ts.isoformat(),
             "occupied": self.occupied,
             "room_held": self.room_held,
+            "held_by": self.held_by,
+            "since": self.since.isoformat() if self.since else None,
             "zones": {
                 z.name: {"raw": z.raw, "occupied": z.occupied, "held": z.held, "sensors": z.sensors}
                 for z in self.zones.values()
@@ -88,6 +94,19 @@ class PresenceSnapshot:
 
 def _ha_active(raw: Any) -> bool:
     return str(raw).strip().lower() in _ACTIVE_WORDS
+
+
+def room_words(cfg: RoomConfig) -> frozenset[str]:
+    """What a tracker that names the room someone is in would call this one."""
+    return frozenset(w for n in (cfg.room, cfg.friendly_name) if (w := _plain(n)))
+
+
+def _plain(text: Any) -> str:
+    return " ".join(str(text or "").lower().replace("_", " ").split())
+
+
+def sees_someone(entity: str, raw: Any, names: frozenset[str]) -> bool:
+    return _ha_active(raw) or (entity.startswith(("sensor.", "device_tracker.")) and _plain(raw) in names)
 
 
 def read_signal(spec: SignalSpec, scope: str, ha_states: dict[str, dict[str, Any]]) -> SignalReading:
@@ -129,6 +148,11 @@ def build_signature(occupied: bool, zones: dict[str, ZoneSnapshot], signals: lis
 class _RoomTrack:
     zone_last_seen: dict[str, datetime] = field(default_factory=dict)
     room_last_seen: datetime | None = None
+    since: datetime | None = None         # this visit
+    sensed: datetime | None = None        # last seen by a sensor, not just taken to be there
+    doors: tuple[str, ...] | None = None  # how they stood
+    door_moved: datetime | None = None
+    shut_in: bool = False
     last_raw_vector: tuple | None = None
     last_change: datetime | None = None
     committed: str = ""
@@ -161,15 +185,20 @@ class PresenceTracker:
         occupied_override: bool | None = None,
         hold: bool = True,
         settle_seconds: float | None = None,
+        asleep: bool = False,
     ) -> PresenceUpdate:
         settle = self.settle_seconds if settle_seconds is None else settle_seconds
         tr = self._rooms.setdefault(cfg.room, _RoomTrack(committed_since=now, last_change=now))
-        delay = max(0, cfg.presence.clear_delay_seconds) if hold else 0
+        pc, names = cfg.presence, room_words(cfg)
+        delay = max(0, pc.clear_delay_seconds) if hold else 0
+        if hold and asleep and pc.asleep_delay_seconds is not None:
+            delay = max(delay, pc.asleep_delay_seconds)
+        sees = lambda e: sees_someone(e, (ha_states.get(e) or {}).get("state"), names)  # noqa: E731
 
         zones: dict[str, ZoneSnapshot] = {}
         for zname, zcfg in cfg.presence.zones.items():
             sensors = {e: str(ha_states.get(e, {}).get("state", "missing")) for e in zcfg.presence}
-            raw = any(_ha_active(v) for v in sensors.values())
+            raw = any(sees_someone(e, v, names) for e, v in sensors.items())
             if zone_overrides is not None and zname in zone_overrides:
                 raw = bool(zone_overrides[zname])
             if raw:
@@ -178,16 +207,29 @@ class PresenceTracker:
             held = (not raw) and last is not None and (now - last).total_seconds() < delay
             zones[zname] = ZoneSnapshot(zname, raw, raw or held, held, sensors)
 
-        room_raw = any(_ha_active(ha_states.get(e, {}).get("state")) for e in cfg.presence.sensors)
-        room_raw = room_raw or any(z.raw for z in zones.values())
+        room_raw = any(sees(e) for e in pc.sensors) or any(z.raw for z in zones.values())
         if occupied_override is not None:
             room_raw = occupied_override
+        held_by = ""
         if room_raw:
+            tr.sensed = now
+        elif hold and tr.since:  # someone was in: is there a reason to think they still are?
+            if any(sees(e) for e in pc.keep):
+                held_by = "keep"
+            elif self._behind_doors(tr, pc.doors, ha_states, now):
+                held_by = "door"
+        if pc.doors and room_raw:
+            self._behind_doors(tr, pc.doors, ha_states, now, seen=True)
+        if room_raw or held_by:
             tr.room_last_seen = now
+        if pc.long_delay_seconds is not None and hold and tr.since and tr.room_last_seen and (
+                tr.room_last_seen - tr.since >= timedelta(minutes=pc.long_after_minutes)):
+            delay = max(delay, pc.long_delay_seconds)
         room_held = (not room_raw) and tr.room_last_seen is not None and (
-            (now - tr.room_last_seen).total_seconds() < delay
+            bool(held_by) or (now - tr.room_last_seen).total_seconds() < delay
         )
         occupied = room_raw or room_held
+        tr.since = (tr.since or now) if occupied else None
 
         signals: list[SignalReading] = [read_signal(s, ROOM_SCOPE, ha_states) for s in cfg.presence.signals]
         for zname, zcfg in cfg.presence.zones.items():
@@ -235,8 +277,26 @@ class PresenceTracker:
             signature_since=tr.committed_since or now,
             pending_signature=tr.pending,
             idle_minutes=idle_minutes,
+            since=tr.since,
+            held_by=held_by or ("delay" if room_held else ""),
         )
         return PresenceUpdate(snap, changes, closed)
+
+    @staticmethod
+    def _behind_doors(tr: _RoomTrack, doors: list[str], states: dict[str, dict[str, Any]], now: datetime, seen: bool = False) -> bool:
+        """Seen with every door shut, so they can't have left: until one opens."""
+        if not doors:
+            return False
+        stand = tuple(str((states.get(d) or {}).get("state")) for d in doors)
+        if stand != tr.doors:
+            tr.door_moved = now if tr.doors is not None else None
+            tr.doors, tr.shut_in = stand, False
+        shut = all(s == "off" for s in stand)
+        if seen and shut and (tr.door_moved is None or now - tr.door_moved >= DOOR_SETTLE):
+            tr.shut_in = True
+        if tr.sensed and now - tr.sensed > SHUT_IN_MOST:
+            tr.shut_in = False
+        return shut and tr.shut_in
 
     def current_episode(self, room: str) -> tuple[str, datetime] | None:
         tr = self._rooms.get(room)

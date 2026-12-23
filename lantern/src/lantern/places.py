@@ -255,3 +255,62 @@ class Controls:
             self._save()
         except Exception as exc:
             logger.info("Could not look for %s: %s", c["entity"], exc)
+
+
+class InUse:
+    """Whether a room is in use, shown in Home Assistant for the rooms that asked for it: an on/off helper that goes along
+    with Lantern's own idea of it, delays and doors and all. It only shows: turning it on or off by hand is put right."""
+
+    def __init__(self, rt: Any) -> None:
+        self.rt = rt
+        m = rt.echo.load_model("_house", "ha_in_use")
+        self.made: dict[str, dict[str, str]] = json.loads(m[1]) if m else {}  # room -> id, entity
+        self._again: dict[str, float] = {}
+
+    def _save(self) -> None:
+        self.rt.echo.save_model("_house", "ha_in_use", json.dumps(self.made))
+
+    async def _entity(self, helper_id: str) -> str | None:
+        for e in await self.rt.bridge.ws_command({"type": "config/entity_registry/list"}) or []:
+            if e.get("platform") == "input_boolean" and e.get("unique_id") == helper_id:
+                return e["entity_id"]
+        return None
+
+    async def add(self, room: str, name: str) -> None:
+        if room in self.made:
+            return
+        made = await self.rt.bridge.ws_command({"type": "input_boolean/create", "name": f"Lantern {name} in use", "icon": "mdi:account-check"})
+        self.made[room] = {"id": made["id"], "entity": await self._entity(made["id"]) or f"input_boolean.{made['id']}"}
+        self._save()
+
+    async def remove(self, room: str) -> None:
+        if c := self.made.get(room):
+            await self.rt.bridge.ws_command({"type": "input_boolean/delete", "input_boolean_id": c["id"]})
+            self.made.pop(room, None)
+            self._save()
+
+    async def step(self) -> None:
+        for room, c in list(self.made.items()):
+            snap, st = self.rt.presence_snap.get(room), self.rt.bridge.states.get(c["entity"]) or {}
+            if time.monotonic() < self._again.get(room, 0.0):
+                continue
+            if room not in self.rt.rooms:
+                if self.rt.place_is_gone(room):
+                    self._again[room] = time.monotonic() + LOOK_SECONDS
+                    self.rt._start(self.remove(room), f"in use {room}")
+            elif st.get("state") not in ("on", "off"):
+                self._again[room] = time.monotonic() + LOOK_SECONDS
+                self.rt._start(self._look_for(room, c), f"in use {room}")
+            elif snap and (want := "on" if snap.occupied else "off") != st["state"]:
+                if not await self.rt.bridge.call("input_boolean", f"turn_{want}", {"entity_id": c["entity"]}):
+                    self._again[room] = time.monotonic() + ha_bridge.RETRY_SECONDS
+
+    async def _look_for(self, room: str, c: dict[str, str]) -> None:
+        """Renamed, removed, or Home Assistant is still starting?"""
+        with suppress(Exception):
+            there = {h["id"] for h in await self.rt.bridge.ws_command({"type": "input_boolean/list"}) or []}
+            if c["id"] not in there:
+                self.made.pop(room, None)
+            elif found := await self._entity(c["id"]):
+                c["entity"] = found
+            self._save()

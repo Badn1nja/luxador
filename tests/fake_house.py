@@ -75,8 +75,10 @@ class FakeHouse:
         self.refuse = 0                           # answer this many service calls with an error
         self.away = False                         # turn new connections down
         self.meanwhile: list[Any] = []            # do these just after answering how everything is
+        self.last: dict[str, float] = {}          # how bright each light was: that's how it comes back on
         self.helpers: dict[str, dict[str, Any]] = {}  # dropdowns made through the API: id -> what was asked for, and its entity
-        self._sockets: set[WebSocket] = set()
+        self.admin = True                         # only an admin hears what services are called
+        self._sockets: dict[WebSocket, dict[str, int]] = {}  # and which events each listens to: kind -> subscription
         self._loop: asyncio.AbstractEventLoop | None = None
         for e, modes in MODES.items():
             self._put(e, "off", {"supported_color_modes": modes})
@@ -91,7 +93,8 @@ class FakeHouse:
         self._put("person.someone", "home", {"user_id": PERSON, "friendly_name": "Alex"})
 
     # ------------------------------------------------------------ what happens in the house
-    def _put(self, entity: str, state: str, attrs: dict[str, Any], user: str | None = None, at: datetime | None = None) -> None:
+    def _put(self, entity: str, state: str, attrs: dict[str, Any], user: str | None = None, at: datetime | None = None,
+             ctx: str | None = None) -> None:
         old, now = self.states.get(entity), (at or self.clock.utc()).isoformat()
         name = entity.split(".")[1].replace("_", " ").capitalize()
         attrs = {"friendly_name": name, **attrs}
@@ -99,14 +102,22 @@ class FakeHouse:
             return
         new = {"entity_id": entity, "state": state, "attributes": attrs, "last_updated": now,
                "last_changed": old["last_changed"] if old and old["state"] == state else now,
-               "context": {"id": uuid.uuid4().hex, "parent_id": None, "user_id": user}}
+               "context": {"id": ctx or uuid.uuid4().hex, "parent_id": None, "user_id": user}}
         self.states[entity] = new
         self.said.append(new)
-        if self._loop:
-            event = {"id": 2, "type": "event", "event": {"event_type": "state_changed", "data": {
-                "entity_id": entity, "old_state": old, "new_state": new}}}
-            for ws in list(self._sockets):
-                self._loop.create_task(self._tell(ws, event))
+        self._event("state_changed", {"entity_id": entity, "old_state": old, "new_state": new})
+
+    def _event(self, kind: str, data: dict[str, Any], **more: Any) -> None:
+        for ws, subs in list(self._sockets.items()):
+            if self._loop and kind in subs:
+                self._loop.create_task(self._tell(ws, {"id": subs[kind], "type": "event", "event": {"event_type": kind, "data": data, **more}}))
+
+    def _asked_for(self, entity: str, user: str | None, on: bool = True, **data: Any) -> str:
+        """The service call that comes before what a light does. Both carry the same id."""
+        ctx = uuid.uuid4().hex
+        self._event("call_service", {"domain": "light", "service": "turn_on" if on else "turn_off", "service_data": {"entity_id": entity, **data}},
+                    context={"id": ctx, "parent_id": None, "user_id": user})
+        return ctx
 
     async def _tell(self, ws: WebSocket, msg: dict[str, Any]) -> None:
         with suppress(Exception):
@@ -117,28 +128,37 @@ class FakeHouse:
         st = self.states[entity]
         return 0.0 if st["state"] != "on" else (st["attributes"].get("brightness") or 255) / 2.55
 
-    def _light(self, entity: str, pct: float, user: str | None, at: datetime | None = None, **attrs: Any) -> None:
+    def _light(self, entity: str, pct: float, user: str | None, at: datetime | None = None, ctx: str | None = None,
+               **attrs: Any) -> None:
         for e in GROUPS.get(entity, [entity]):
-            old = self.states[e]
+            old = self.states.get(e, {"state": "unavailable"})
             if old["state"] == "unavailable":
                 continue  # no power: it hears nothing
-            keep = {"supported_color_modes": MODES[e]}
+            keep = {k: v for k, v in old["attributes"].items() if k not in ("brightness", "color_temp_kelvin", "rgb_color", "color_mode")}
             if pct > 0 and MODES[e] != ["onoff"]:
                 was = {k: old["attributes"][k] for k in ("color_temp_kelvin", "rgb_color") if k in old["attributes"]}
-                keep |= {"color_temp_kelvin": 2700, **was, **{k: v for k, v in attrs.items() if v is not None}, "brightness": max(1, round(pct * 2.55))}
-            self._put(e, "on" if pct > 0 else "off", keep, user, at)
+                new = {k: v for k, v in attrs.items() if v is not None}
+                now = {"color_temp_kelvin": 2700, **was, **new}
+                if "rgb_color" in new:  # one or the other
+                    now.pop("color_temp_kelvin")
+                elif "color_temp_kelvin" in new:
+                    now.pop("rgb_color", None)
+                keep |= {**now, "color_mode": "rgb" if "rgb_color" in now else "color_temp", "brightness": max(1, round(pct * 2.55))}
+                self.last[e] = pct
+            self._put(e, "on" if pct > 0 else "off", keep, user, at, ctx)
         self._follow(user, at)
 
     def _follow(self, user: str | None = None, at: datetime | None = None) -> None:
         """What goes with the bulbs: their groups, and the light they throw on the sensor."""
         for g, members in GROUPS.items():
+            members = [e for e in members if e in self.states]
             up = [self.level(e) for e in members if self.states[e]["state"] == "on"]
             dead = all(self.states[e]["state"] == "unavailable" for e in members)
             attrs = {"supported_color_modes": ["color_temp", "rgb"], "entity_id": list(members)}
             if up:
                 attrs["brightness"] = round(sum(up) / len(up) * 2.55)
             self._put(g, "unavailable" if dead else "on" if up else "off", attrs, user, at)
-        lux = self.daylight + sum(self.level(e) * k for e, k in GAIN.items())
+        lux = self.daylight + sum(self.level(e) * k for e, k in GAIN.items() if e in self.states)
         self._put(LUX, str(round(lux, 1)), {"device_class": "illuminance", "unit_of_measurement": "lx"}, None, at)
 
     def _do(self, fn, *args: Any, **kw: Any) -> None:
@@ -156,7 +176,25 @@ class FakeHouse:
 
     def dim(self, entity: str, pct: float) -> None:
         """Someone does this in the app."""
-        self._do(self._light, entity, pct, PERSON)
+        self._do(lambda: self._light(entity, pct, PERSON, ctx=self._asked_for(entity, PERSON, pct > 0, brightness_pct=pct)))
+
+    def flick(self, entity: str, on: bool = True, user: str | None = PERSON) -> None:
+        """Someone (or an automation: no user, and the call says so) switches it, without saying how bright."""
+        self._do(lambda: self._light(entity, self.last.get(entity, 100.0) if on else 0.0, user, ctx=self._asked_for(entity, user, on)))
+
+    def wall(self, entity: str, pct: float) -> None:
+        """The switch on the wall, or a remote that talks to the bulb: Home Assistant only sees what the light does."""
+        self._do(self._light, entity, pct, None)
+
+    def paint(self, entity: str, **colour: Any) -> None:
+        """Someone picks a colour in the app: color_temp_kelvin or rgb_color. The brightness stays."""
+        self._do(lambda: self._light(entity, self.level(entity), PERSON, ctx=self._asked_for(entity, PERSON, **colour), **colour))
+
+    def add(self, entity: str, state: str = "off", **attrs: Any) -> None:
+        self._do(lambda: self._put(entity, state, attrs))
+
+    def remove(self, entity: str) -> None:
+        self._do(self._drop, entity)
 
     def pick(self, entity: str, option: str, user: str | None = PERSON) -> None:
         """Someone (or an automation: no user) picks this in a dropdown."""
@@ -171,23 +209,22 @@ class FakeHouse:
 
     def _drop(self, entity: str) -> None:
         old = self.states.pop(entity)
-        for ws in list(self._sockets):
-            self._loop.create_task(self._tell(ws, {"id": 2, "type": "event", "event": {"event_type": "state_changed", "data": {
-                "entity_id": entity, "old_state": old, "new_state": None}}}))
+        self._event("state_changed", {"entity_id": entity, "old_state": old, "new_state": None})
 
     def _helper(self, msg: dict[str, Any]) -> Any:
-        """input_select/create, /list and /delete, the way Home Assistant's own page uses them."""
-        what = msg["type"].split("/")[1]
+        """input_select (or input_boolean)/create, /list and /delete, the way Home Assistant's own page uses them."""
+        domain, what = msg["type"].split("/")
         if what == "create":
             slug = msg["name"].lower().replace(" ", "_")
-            made = {k: msg[k] for k in ("name", "icon", "options")} | {"id": slug}
-            self.helpers[slug] = {**made, "entity": f"input_select.{slug}"}
-            self._put(f"input_select.{slug}", msg["options"][0], {"friendly_name": msg["name"], "options": msg["options"]})
+            made = {k: msg[k] for k in ("name", "icon", "options") if k in msg} | {"id": slug}
+            self.helpers[slug] = {**made, "entity": f"{domain}.{slug}"}
+            self._put(f"{domain}.{slug}", msg["options"][0] if "options" in msg else "off",
+                      {"friendly_name": msg["name"], **({"options": msg["options"]} if "options" in msg else {})})
             return made
         if what == "delete":
-            self._drop(self.helpers.pop(msg["input_select_id"])["entity"])
+            self._drop(self.helpers.pop(msg[f"{domain}_id"])["entity"])
             return None
-        return [{k: v for k, v in h.items() if k != "entity"} for h in self.helpers.values()]
+        return [{k: v for k, v in h.items() if k != "entity"} for h in self.helpers.values() if h["entity"].startswith(domain + ".")]
 
     def day(self, lux: float) -> None:
         def run() -> None:
@@ -215,8 +252,8 @@ class FakeHouse:
                     await ws.close()
         asyncio.run_coroutine_threadsafe(run(), self._loop).result(5)
 
-    def evenings(self, days: int, start: str = "19:00", hours: float = 3.0, seed: int = 1) -> None:
-        """A past: every evening someone sits on the sofa with the TV on, dims the lamp and turns the ceiling light off."""
+    def evenings(self, days: int, start: str = "19:00", hours: float = 3.0, seed: int = 1, player: str = TV) -> None:
+        """A past: every evening someone sits on the sofa with the TV (or another player) on, dims the lamp and turns the ceiling light off."""
         rnd, home, now = random.Random(seed), ZoneInfo(TZ), self.clock.utc()
         today, light = now.astimezone(home).date(), self.daylight
         first = (now - timedelta(days=days + 1)).isoformat()
@@ -235,10 +272,10 @@ class FakeHouse:
                 break
             begin, end = h * 60 + m + rnd.uniform(-10, 10), h * 60 + m + hours * 60 + rnd.uniform(-10, 10)
             self._put(SOFA, "on", {"device_class": "occupancy"}, None, at(begin))
-            self._put(TV, "playing", {}, None, at(begin + 1))
+            self._put(player, "playing", self.states[player]["attributes"], None, at(begin + 1))
             self._light(LAMP, 30 + rnd.uniform(-2, 2), PERSON, at(begin + 2))
             self._light(STRIP, 30 + rnd.uniform(-2, 2), PERSON, at(begin + 2.5))
-            self._put(TV, "off", {}, None, at(end))
+            self._put(player, "off", self.states[player]["attributes"], None, at(end))
             self._light(LAMP, 0, PERSON, at(end + 1))
             self._light(STRIP, 0, PERSON, at(end + 1.5))
             self._put(SOFA, "off", {"device_class": "occupancy"}, None, at(end + 2))
@@ -290,7 +327,9 @@ class FakeHouse:
             if domain == "light":
                 e = body["entity_id"]
                 pct = 0.0 if service == "turn_off" else body.get("brightness_pct", self.level(e) or 100)
-                self._light(e, pct, LANTERN, color_temp_kelvin=body.get("color_temp_kelvin"), rgb_color=body.get("rgb_color"))
+                self._light(e, pct, LANTERN, ctx=self._asked_for(e, LANTERN, pct > 0, **{k: v for k, v in body.items() if k != "entity_id"}), color_temp_kelvin=body.get("color_temp_kelvin"), rgb_color=body.get("rgb_color"))
+            if domain == "input_boolean":
+                self._put(body["entity_id"], service.removeprefix("turn_"), self.states[body["entity_id"]]["attributes"], LANTERN)
             if domain == "input_select":
                 self._put(body["entity_id"], body["option"], self.states[body["entity_id"]]["attributes"], LANTERN)
             return []
@@ -303,7 +342,7 @@ class FakeHouse:
                 self.daylight = float(b["daylight"])
                 self._follow()
             elif "dim" in b:
-                self._light(b["entity"], float(b["dim"]), PERSON)
+                self._light(b["entity"], float(b["dim"]), PERSON, ctx=self._asked_for(b["entity"], PERSON, brightness_pct=b["dim"]))
             else:
                 self._put(b["entity"], b["state"], self.states[b["entity"]]["attributes"])
             return {e: round(self.level(e)) for e in BULBS} | {"lux": float(self.states[LUX]["state"])}
@@ -324,19 +363,22 @@ class FakeHouse:
                         await ws.send_text(json.dumps({"id": msg["id"], "type": "pong"}))
                         continue
                     if msg["type"] == "subscribe_events":
-                        self._sockets.add(ws)
+                        if msg["event_type"] != "state_changed" and not self.admin:
+                            await ws.send_text(json.dumps({"id": msg["id"], "type": "result", "success": False, "error": {"code": "unauthorized"}}))
+                            continue
+                        self._sockets.setdefault(ws, {})[msg["event_type"]] = msg["id"]
                     result = {
                         "auth/current_user": {"id": LANTERN},
                         "config/area_registry/list": [{"area_id": "studio", "name": "Studio"}],
                         "config/device_registry/list": [],
                         "config/entity_registry/list": [{"entity_id": e, "area_id": "studio"} for e in self.states if "studio" in e]
-                        + [{"entity_id": h["entity"], "platform": "input_select", "unique_id": i} for i, h in self.helpers.items()],
+                        + [{"entity_id": h["entity"], "platform": h["entity"].split(".")[0], "unique_id": i} for i, h in self.helpers.items()],
                         "recorder/statistics_during_period": {},
                     }.get(msg["type"])
-                    if msg["type"].startswith("input_select/"):
+                    if msg["type"].startswith(("input_select/", "input_boolean/")):
                         result = self._helper(msg)
                     await ws.send_text(json.dumps({"id": msg["id"], "type": "result", "success": True, "result": result}))
-            self._sockets.discard(ws)
+            self._sockets.pop(ws, None)
 
         return app
 

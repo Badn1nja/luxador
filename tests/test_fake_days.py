@@ -44,7 +44,7 @@ def live(home, seed: int, hours: float) -> dict:
                 to = rnd.choice([0, 20, 40, 60, 100])
                 touched[lamp] = (to, abs(house.level(lamp) - to), 0, day)
                 by_hand.add(lamp)  # turned up in daylight, it takes a while to go out
-                house.dim(lamp, to)
+                rnd.choice([house.dim, house.wall])(lamp, to)  # in the app, or at the wall
         if cut is None and rnd.random() < 0.004:
             house.power(cut := rnd.choice([LAMP, STRIP]), False)
             touched.pop(cut, None)
@@ -78,7 +78,11 @@ def live(home, seed: int, hours: float) -> dict:
         if in_for and not unheard and bright_for >= 40 and any(v for e, v in lit.items() if e not in by_hand):
             say(f"on in broad daylight ({day} lx): {lit}")
         for lamp, (to, moved, ago, sky) in list(touched.items()):
-            if not here or ago >= 12 or abs(day - sky) > 5:
+            held = home.rt.punches.get("studio", {}).get(next(n for n, e in home.rt.rooms["studio"].bulbs.items() if lamp in e))
+            if here and held and held.level is not None:  # exactly there, for as long as someone's in
+                if abs(lit[lamp] - to) > 1 and not unheard:
+                    say(f"{lamp} was set to {to}% by hand and is at {lit[lamp]}%")
+            elif not here or ago >= 12 or abs(day - sky) > 5:
                 del touched[lamp]
             else:
                 touched[lamp] = (to, moved, ago + STEP, sky)
